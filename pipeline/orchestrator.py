@@ -110,14 +110,14 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
     _log_chosen_settings(token, cfg)
 
     # --- Step 3: text extraction -----------------------------------------
-    store.set_phase(token, "reading", "Reading your novel")
+    store.set_phase(token, "reading", "Reading your novel", progress=5)
     try:
         story_text = step03_extract.extract_text(upload_path)
     except Exception as exc:
         raise _TerminalError(f"Could not read the uploaded file: {exc}")
 
     # --- Step 4: condensation --------------------------------------------
-    store.set_phase(token, "shaping", "Shaping a two-minute story")
+    store.set_phase(token, "shaping", "Shaping a two-minute story", progress=12)
     try:
         beats = step04_condense.condense(providers.llm, story_text, cfg)
     except Exception as exc:
@@ -125,7 +125,7 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
         raise _TerminalError(f"Could not condense the story: {exc}")
 
     # --- Step 5: shot list -----------------------------------------------
-    store.set_phase(token, "planning", "Planning the shots")
+    store.set_phase(token, "planning", "Planning the shots", progress=22)
     try:
         shot_list = step05_shotlist.build_shot_list(providers.llm, beats, cfg)
     except Exception as exc:
@@ -135,14 +135,14 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
     store.add_message(token, f"Planned {len(shot_list['shots'])} shots: \"{shot_list.get('title','')}\"")
 
     # --- Step 6: anchors -------------------------------------------------
-    store.set_phase(token, "designing", "Designing your characters")
+    store.set_phase(token, "designing", "Designing your characters", progress=30)
     anchors = step06_anchors.build_anchors(
         providers.image, shot_list, work_dir,
         progress=lambda m: store.add_message(token, m),
     )
 
     # --- Step 7: clips (the real-video core) -----------------------------
-    store.set_phase(token, "filming", "Filming the shots")
+    store.set_phase(token, "filming", "Filming the shots", progress=40)
 
     def clip_progress(cur: int, total: int, msg: str) -> None:
         # Spread the filming phase across the 40..78 progress band.
@@ -160,7 +160,7 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
         store.add_message(token, f"{dropped} shot(s) dropped after repeated failure.")
 
     # --- Step 8: narration -----------------------------------------------
-    store.set_phase(token, "narrating", "Recording the narration")
+    store.set_phase(token, "narrating", "Recording the narration", progress=78)
 
     def narr_progress(cur: int, total: int, msg: str) -> None:
         pct = 78 + int((cur / max(1, total)) * 8)
@@ -171,7 +171,7 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
     )
 
     # --- Step 9: music ---------------------------------------------------
-    store.set_phase(token, "scoring", "Scoring the music")
+    store.set_phase(token, "scoring", "Scoring the music", progress=86)
     total_duration = sum(
         float(r["shot"]["duration_seconds"])
         for r in clip_results
@@ -185,7 +185,7 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
         store.add_message(token, "Music generation failed; the film will play without a score.")
 
     # --- Step 10: assembly -----------------------------------------------
-    store.set_phase(token, "final_cut", "Final cut")
+    store.set_phase(token, "final_cut", "Final cut", progress=92)
     out_path = work_dir / "movie.mp4"
     try:
         step10_assemble.assemble(

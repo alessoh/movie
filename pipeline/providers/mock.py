@@ -32,9 +32,12 @@ class MockLLMProvider(LLMProvider):
     """Returns a small fixed beats/shot-list payload regardless of input."""
 
     def complete(self, system: str, prompt: str, max_tokens: int = 4000) -> str:
-        lowered = (system + prompt).lower()
-        # Shot-list pass: the prompt mentions "shot list" / JSON schema.
-        if "shot" in lowered and ("json" in lowered or "shots" in lowered):
+        # Route on markers the pipeline itself controls: the shot-list pass
+        # announces itself in its SYSTEM prompt and embeds the "style_prompt"
+        # schema key in its instructions.  Never key on the user's novel text,
+        # which is embedded in the condensation prompt; a novel that merely
+        # contains the word "shot" must not flip this into a shot-list reply.
+        if "shot list" in system.lower() or '"style_prompt"' in prompt:
             return json.dumps(self._shot_list())
         # Condensation pass: return beats JSON.
         return json.dumps(self._beats())

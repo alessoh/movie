@@ -162,7 +162,9 @@ class StateStore:
                 # Map phase index across the working range 5..95.
                 span = max(1, len(PHASES) - 2)
                 progress = int(5 + (idx / span) * 90)
-            s.progress = max(0, min(100, progress))
+            # Progress is monotonic within a session: phase-entry estimates and
+            # per-step bands must never make the visible bar move backwards.
+            s.progress = max(s.progress, max(0, min(100, progress)))
             if message:
                 s.messages.append(message)
                 self._write_log(s, message)
@@ -176,7 +178,8 @@ class StateStore:
             s.messages.append(message)
             self._write_log(s, message)
             if progress is not None:
-                s.progress = max(0, min(100, progress))
+                # Monotonic, same as set_phase: never move the bar backwards.
+                s.progress = max(s.progress, max(0, min(100, progress)))
             self._persist(s)
 
     def finish(self, token: str, movie_path: str) -> None:
