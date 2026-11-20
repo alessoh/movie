@@ -19,3 +19,6 @@ storage/state.db
 .DS_Store
 .vscode/
 .idea/
+
+# --- Generated movie outputs (never commit) ---
+*.mp4
