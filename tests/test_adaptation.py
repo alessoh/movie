@@ -185,3 +185,29 @@ def test_unknown_enum_values_fall_back_to_defaults():
     assert sh["camera_move"] == "static"
     assert sh["angle"] == "eye_level"
     assert sh["location_id"] == "loc1"  # falls back to the beat's location
+
+
+# --- provider errors --------------------------------------------------------
+def test_anthropic_errors_carry_the_api_explanation(monkeypatch):
+    import httpx
+
+    from pipeline.providers.llm_anthropic import AnthropicLLMProvider
+
+    def fake_post(self, url, **kwargs):
+        return httpx.Response(
+            400,
+            json={"type": "error", "error": {"type": "invalid_request_error",
+                                             "message": "Your credit balance is too low."}},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx.Client, "post", fake_post)
+    llm = AnthropicLLMProvider(replace(settings, anthropic_api_key="k", llm_model="m1"))
+    try:
+        llm.complete("s", "p")
+    except RuntimeError as exc:
+        msg = str(exc)
+    else:
+        raise AssertionError("a 400 must raise")
+    assert "400" in msg and "m1" in msg and "credit balance is too low" in msg
+    assert "k" not in msg.split("model")[0]  # the key is never echoed
