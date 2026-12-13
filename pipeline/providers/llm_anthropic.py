@@ -44,7 +44,7 @@ class AnthropicLLMProvider(LLMProvider):
                 # Surface Anthropic's own explanation (low credit balance,
                 # unknown model, prompt too long, bad key...) instead of a
                 # bare status code.
-                raise RuntimeError(_error_message(resp, self.model))
+                raise RuntimeError(_error_message(resp, self.model, self.cfg.anthropic_api_key))
             data = resp.json()
         # Response: {"content": [{"type": "text", "text": "..."}], ...}
         parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
@@ -54,11 +54,15 @@ class AnthropicLLMProvider(LLMProvider):
         return text
 
 
-def _error_message(resp: httpx.Response, model: str) -> str:
+def _error_message(resp: httpx.Response, model: str, key: str = "") -> str:
     detail = ""
     try:
         err = resp.json().get("error") or {}
         detail = f"{err.get('type', '')}: {err.get('message', '')}".strip(": ")
     except Exception:  # noqa: BLE001 - body was not JSON
         detail = (resp.text or "")[:300]
-    return f"Anthropic API returned {resp.status_code} for model '{model}': {detail or 'no detail given'}"
+    which = f" using the key ending {key[-4:]}" if key else ""
+    return (
+        f"Anthropic API returned {resp.status_code} for model '{model}'{which}: "
+        f"{detail or 'no detail given'}"
+    )

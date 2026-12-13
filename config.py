@@ -12,15 +12,42 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List
 
-try:
-    from dotenv import load_dotenv
+BASE_DIR = Path(__file__).resolve().parent
 
-    load_dotenv()
+_KEY_NAMES = (
+    "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY",
+    "AGGREGATOR_API_KEY", "ELEVENLABS_API_KEY",
+)
+# Keys that were already set in the operating system before .env was read.
+# Kept so `check_keys.py` can test them and report a mismatch.
+OS_KEYS = {k: os.environ.get(k, "").strip() for k in _KEY_NAMES}
+# Human-readable notes about where each key came from, printed at startup.
+KEY_NOTICES: List[str] = []
+
+try:
+    from dotenv import dotenv_values, load_dotenv
+
+    load_dotenv(BASE_DIR / ".env")
+    # For API keys, .env is the source of truth.  A key left in the operating
+    # system by another tool would otherwise silently win over the one the
+    # operator just typed into .env.  Other settings (RUN_MODE, PORT...) keep
+    # the usual rule: the shell overrides .env.
+    for _name, _value in dotenv_values(BASE_DIR / ".env").items():
+        _value = (_value or "").strip()
+        if _name in _KEY_NAMES and _value and OS_KEYS.get(_name) and OS_KEYS[_name] != _value:
+            os.environ[_name] = _value
+            KEY_NOTICES.append(
+                f"{_name}: using the .env key (ends {_value[-4:]}), not the "
+                f"different key set in the operating system (ends {OS_KEYS[_name][-4:]})"
+            )
 except Exception:  # pragma: no cover - dotenv is optional at runtime
     pass
 
 
-BASE_DIR = Path(__file__).resolve().parent
+def key_hint(value: str) -> str:
+    """Last four characters of a key, safe to print."""
+    return f"ends {value[-4:]}" if value else "not set"
+
 STORAGE_DIR = BASE_DIR / "storage" / "sessions"
 WEB_DIR = BASE_DIR / "web"
 

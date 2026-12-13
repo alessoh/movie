@@ -211,3 +211,24 @@ def test_anthropic_errors_carry_the_api_explanation(monkeypatch):
         raise AssertionError("a 400 must raise")
     assert "400" in msg and "m1" in msg and "credit balance is too low" in msg
     assert "k" not in msg.split("model")[0]  # the key is never echoed
+
+
+def test_env_file_key_beats_a_stale_operating_system_key(tmp_path):
+    """A key left in the OS by another tool must not override .env."""
+    import shutil
+    import subprocess
+
+    for name in ("config.py",):
+        shutil.copy(ROOT / name, tmp_path / name)
+    (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=new-key-WXYZ\nRUN_MODE=real\n")
+    code = (
+        "import config;"
+        "print(config.settings.anthropic_api_key, config.settings.run_mode,"
+        " len(config.KEY_NOTICES), config.OS_KEYS['ANTHROPIC_API_KEY'])"
+    )
+    env = {**os.environ, "ANTHROPIC_API_KEY": "old-key-SQAA", "RUN_MODE": "mock"}
+    out = subprocess.run(
+        [sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True
+    )
+    # Key: .env wins.  RUN_MODE: the shell still wins (mock tests rely on it).
+    assert out.stdout.split() == ["new-key-WXYZ", "mock", "1", "old-key-SQAA"], out.stderr

@@ -50,9 +50,28 @@ async def lifespan(app: FastAPI):
         )
     mode = "MOCK" if settings.is_mock else "REAL"
     print(f"[novel-to-movie] starting in {mode} mode")
+    if not settings.is_mock:
+        from config import KEY_NOTICES, key_hint
+
+        print(
+            "[novel-to-movie] keys in use: "
+            f"LLM ({settings.llm_provider}) {key_hint(_llm_key())}, "
+            f"fal {key_hint(settings.aggregator_api_key)}, "
+            f"ElevenLabs {key_hint(settings.elevenlabs_api_key)}"
+        )
+        for note in KEY_NOTICES:
+            print(f"[novel-to-movie] {note}")
     _purge_orphaned_storage()
     _start_cleanup_thread()
     yield
+
+
+def _llm_key() -> str:
+    return {
+        "anthropic": settings.anthropic_api_key,
+        "gemini": settings.gemini_api_key,
+        "openai": settings.openai_api_key,
+    }.get(settings.llm_provider, "")
 
 
 app = FastAPI(title="novel-to-movie", lifespan=lifespan)
