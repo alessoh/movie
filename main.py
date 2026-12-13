@@ -72,6 +72,7 @@ class StartOptions(BaseModel):
     shot_count: int | None = None
     shot_length_seconds: int | None = None
     music_volume: float | None = None
+    ending_mode: str | None = None  # "teaser" or "auto"
 
 ALLOWED_SUFFIXES = {".txt", ".md", ".pdf", ".docx", ".doc"}
 MAX_UPLOAD_BYTES = settings.max_upload_mb * 1024 * 1024
@@ -132,6 +133,7 @@ async def get_config() -> JSONResponse:
             "shot_count": settings.shot_count,
             "shot_length_seconds": settings.shot_length_seconds,
             "music_volume": settings.music_volume,
+            "ending_mode": settings.ending_mode,
         }
     )
 

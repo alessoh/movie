@@ -22,7 +22,9 @@ def generate_music(
     total_duration: float,
     work_dir: Path,
     log: Optional[Callable[[str], None]] = None,
+    cfg=None,
 ) -> Optional[Path]:
+    cfg = cfg or settings
     out_path = work_dir / "music.mp3"
     logline = shot_list.get("logline", "")
     style = shot_list.get("style_prompt", "")
@@ -32,10 +34,10 @@ def generate_music(
     )
     requested = max(30, int(total_duration) + 4)
     # Cap to the model's max clip length; assembly loops it to cover the film.
-    cap = settings.music_max_seconds
+    cap = cfg.music_max_seconds
     duration = min(requested, cap) if cap and cap > 0 else requested
 
-    attempts = settings.max_retries_per_shot + 1
+    attempts = cfg.max_retries_per_shot + 1
     last_error = None
     for attempt in range(attempts):
         try:

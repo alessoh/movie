@@ -1,14 +1,20 @@
 """Step 10 - Assembly and final mux.
 
 Concatenate the shot clips in order, place each narration line under its shot,
-lay the music underneath at a lower level ducked beneath speech, add short
-crossfades between shots, normalize loudness, and export one self-contained
-H.264/AAC MP4.  Fully automatic; verifies a nonzero-duration output.
+lay the music underneath at a lower level ducked beneath speech, normalize
+loudness, and export one self-contained H.264/AAC MP4.  Fully automatic;
+verifies a nonzero-duration output.
+
+Editing grammar: shots inside a scene (one location) are joined with hard
+cuts, the way continuous action is cut; a dissolve is used only where the
+scene changes.  Uniform crossfades on every shot are what made earlier output
+read as a slideshow.
 
 Implemented as three robust stages:
   1. Per-shot segments: normalize each clip to a common format and mix its
      narration over the clip's audio.
-  2. Concatenate segments with brief audio+video crossfades.
+  2. Join each scene's segments with hard cuts, then join the scenes with
+     brief audio+video crossfades.
   3. Mix the ducked music bed under the narration and loudness-normalize.
 """
 from __future__ import annotations
@@ -49,13 +55,24 @@ def assemble(
         segments.append(seg)
         durations.append(dur)
 
-    # --- Stage 2: concatenate with crossfades -----------------------------
+    # --- Stage 2: hard cuts inside scenes, crossfades between them ---------
+    scene_files: List[Path] = []
+    scene_durations: List[float] = []
+    for n, group in enumerate(_group_by_scene(active, segments), start=1):
+        if len(group) == 1:
+            scene_file = group[0]
+        else:
+            scene_file = seg_dir / f"scene_{n:02d}.mp4"
+            _concat_hard_cuts(group, scene_file)
+        scene_files.append(scene_file)
+        scene_durations.append(ff.probe_duration(scene_file))
+
     concat_path = work_dir / "concat.mp4"
-    if len(segments) == 1:
+    if len(scene_files) == 1:
         # Nothing to crossfade.
-        ff.run_ffmpeg(["-i", str(segments[0]), "-c", "copy", str(concat_path)])
+        ff.run_ffmpeg(["-i", str(scene_files[0]), "-c", "copy", str(concat_path)])
     else:
-        _concat_with_crossfades(segments, durations, concat_path)
+        _concat_with_crossfades(scene_files, scene_durations, concat_path)
 
     # --- Stage 3: music bed + loudness normalization ----------------------
     _mix_music_and_normalize(concat_path, music_path, out_path, music_gain)
@@ -125,6 +142,41 @@ def _build_segment(clip: Path, narration: Optional[Path], shot: dict, out: Path)
         ]
     )
     return ff.probe_duration(out) or dur
+
+
+def _group_by_scene(active: List[dict], segments: List[Path]) -> List[List[Path]]:
+    """Split the ordered segments into runs that share a scene number.  Shots
+    without a scene (older shot lists) each form their own group, which
+    reproduces the previous crossfade-everywhere behaviour."""
+    groups: List[List[Path]] = []
+    prev_scene = object()
+    for r, seg in zip(active, segments):
+        scene = r["shot"].get("scene")
+        if scene is not None and scene == prev_scene:
+            groups[-1].append(seg)
+        else:
+            groups.append([seg])
+        prev_scene = scene if scene is not None else object()
+    return groups
+
+
+def _concat_hard_cuts(segments: List[Path], out: Path) -> None:
+    """Join segments end to end with plain cuts (re-encoded for a clean join)."""
+    inputs: List[str] = []
+    labels = ""
+    for i, seg in enumerate(segments):
+        inputs += ["-i", str(seg)]
+        labels += f"[{i}:v][{i}:a]"
+    ff.run_ffmpeg(
+        [
+            *inputs,
+            "-filter_complex", f"{labels}concat=n={len(segments)}:v=1:a=1[v][a]",
+            "-map", "[v]", "-map", "[a]",
+            "-c:v", "libx264", "-preset", X264_PRESET, "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", str(ff.SAMPLE_RATE), "-ac", "2",
+            str(out),
+        ]
+    )
 
 
 def _concat_with_crossfades(segments: List[Path], durations: List[float], out: Path) -> None:

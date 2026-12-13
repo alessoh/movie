@@ -23,7 +23,8 @@ _DB_PATH = BASE_DIR / "storage" / "state.db"
 PHASES = [
     ("queued", "Waiting to start"),
     ("reading", "Reading your novel"),
-    ("shaping", "Shaping a two-minute story"),
+    ("studying", "Studying your characters and places"),
+    ("shaping", "Shaping the story"),
     ("planning", "Planning the shots"),
     ("designing", "Designing your characters"),
     ("filming", "Filming the shots"),

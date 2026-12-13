@@ -1,14 +1,21 @@
 # novel-to-movie
 
-Upload a novel, get a **two-minute movie** made of generated video clips, with a
-single narrator voice over a music bed. Free to the visitor, no login. The
-operator funds and supplies all API keys, which live only on the server.
+Upload a novel, or a **draft still in progress**, and get a short film made of
+generated video clips with **consistent characters**, a narrator and a music
+bed. Free to the visitor, no login. The operator funds and supplies all API
+keys, which live only on the server.
 
-The defining design choice is **aggressive condensation**: a whole novel is
-compressed to ~15 story beats and told through a narrator speaking over the
-visuals. This deliberately avoids per-character voice casting and lip-sync — the
-hardest, most expensive parts of filmmaking — while still producing genuine
-video rather than a slideshow.
+Three design choices define it:
+
+- **A story bible is the film's memory.** The whole draft is read (chapter by
+  chapter when it is long) into structured data: characters with appearance,
+  wardrobe and voice, locations, the events that actually occur, and real
+  dialogue lines. Every later step reads from it.
+- **Nothing beyond the written pages is invented.** An unfinished draft becomes
+  a **teaser** that stops on the story's open question.
+- **Identity lives in images, not prose.** Each character and location is drawn
+  once into a locked reference library, and every shot is conditioned on those
+  same files.
 
 ---
 
@@ -19,14 +26,15 @@ file and presses start:
 
 | Step | Stage | What happens |
 |------|-------|--------------|
-| 3 | Text extraction | Read .txt / .docx / .pdf into clean plain text |
-| 4 | Condensation | LLM → title, logline, 12–16 story beats |
-| 5 | Shot list | LLM → validated shot-list JSON (the core contract) |
-| 6 | Anchors | One style frame + one portrait per character |
-| 7 | Clips | One image-to-video clip per shot (the real-video core) |
+| 3 | Text extraction | Read .txt / .docx / .pdf into clean plain text (the whole draft) |
+| 4a | Story bible | LLM → characters, locations, events, dialogue, draft status (`bible.json`) |
+| 4 | Beat sheet | LLM → beats with a screen-time budget, by bible id (`beats.json`) |
+| 5 | Shot list | LLM → validated shot list with scenes and camera language (`shot_list.json`) |
+| 6 | Reference library | Style frame, portrait + turnaround sheet per character, plate per location |
+| 7 | Clips | One clip per shot, conditioned on the locked references |
 | 8 | Narration | One narrator line per shot (single voice) |
 | 9 | Music | One background score for the whole film |
-| 10 | Assembly | FFmpeg concat + crossfades + ducked music + loudnorm → MP4 |
+| 10 | Assembly | Hard cuts inside a scene, dissolves between scenes, ducked music, loudnorm → MP4 |
 
 Steps 11–12 (progress reporting and delivery/cleanup) wrap the run.
 
@@ -136,9 +144,9 @@ Set `LLM_PROVIDER` and the matching key + model id:
 
 | `LLM_PROVIDER` | Key | Example `LLM_MODEL` |
 |----------------|-----|---------------------|
-| `anthropic` (default) | `ANTHROPIC_API_KEY` | `claude-sonnet-4-6` |
-| `gemini` | `GEMINI_API_KEY` | `gemini-2.0-flash` |
-| `openai` | `OPENAI_API_KEY` | `gpt-4o` |
+| `anthropic` (default) | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
+| `gemini` | `GEMINI_API_KEY` | check Google's current model list |
+| `openai` | `OPENAI_API_KEY` | check OpenAI's current model list |
 
 Only the key for the selected provider is required. The OpenAI adapter also
 accepts `OPENAI_BASE_URL` for OpenAI-compatible gateways (Azure, OpenRouter, a
@@ -147,6 +155,30 @@ local server). Adding another vendor is one new adapter implementing
 step changes.
 
 Only switch to real mode after the mock test passes.
+
+### Character consistency: how shots are conditioned
+
+| `VIDEO_MODEL` kind | What each shot receives | Fallback mechanism |
+|--------------------|-------------------------|--------------------|
+| Reference-to-video (default: fal Kling O3) | Up to `VIDEO_MAX_REFERENCES` images: each character in the shot (portrait + turnaround sheet), the location plate, the style frame | none needed |
+| Single-image image-to-video | One seed image | Within a scene, each shot starts from the previous shot's last frame (`VIDEO_CHAIN_FRAMES`) |
+
+`VIDEO_REFERENCE_MODE=auto` picks the first row when the model id contains
+`reference-to-video`; set `elements` or `single` to force either.
+
+**Cost at the defaults** (list prices on fal's model pages, December 2026;
+re-check before a run): Kling O3 standard reference-to-video is $0.084 per
+second without audio, so a 120-second film is about $10 of video. Nano Banana
+Pro is $0.15 per image, and a film needs at most 15 reference images (1 style
+frame, 2 per character for up to 4 characters, up to 6 location plates), about
+$2.25. Unused characters and locations are never drawn.
+
+### Unfinished drafts and the ending
+
+`ENDING_MODE=teaser` (default) always ends on the story's open question.
+`ENDING_MODE=auto` tells the full arc when the bible judges the draft finished
+and falls back to a teaser when it does not. In both modes the beat sheet may
+use only events recorded in the bible.
 
 ---
 
@@ -162,8 +194,13 @@ All configuration lives in `.env` (copy from `.env.example`). Keys are read
 | `ELEVENLABS_API_KEY` | ElevenLabs key for narration |
 | `LLM_PROVIDER` / `IMAGE_PROVIDER` / `VIDEO_PROVIDER` / `TTS_PROVIDER` / `MUSIC_PROVIDER` | Adapter selection |
 | `AGGREGATOR` | `fal` (default) or `replicate` |
-| `LLM_MODEL` / `IMAGE_MODEL` / `VIDEO_MODEL` / `MUSIC_MODEL` / `TTS_VOICE_ID` | Model identifiers (configurable, not hardcoded) |
-| `TARGET_DURATION_SECONDS` / `SHOT_COUNT` / `SHOT_LENGTH_SECONDS` | Movie shape |
+| `LLM_MODEL` / `IMAGE_MODEL` / `IMAGE_EDIT_MODEL` / `VIDEO_MODEL` / `MUSIC_MODEL` / `TTS_VOICE_ID` | Model identifiers (configurable, not hardcoded) |
+| `VIDEO_REFERENCE_MODE` / `VIDEO_MAX_REFERENCES` / `VIDEO_CHAIN_FRAMES` | How clips are conditioned on the reference library |
+| `VIDEO_MIN_SECONDS` / `VIDEO_MAX_SECONDS` | Clip-length bounds the video model accepts |
+| `ENDING_MODE` | `teaser` (default) or `auto` |
+| `LLM_CONTEXT_CHARS` | Largest manuscript slice per LLM call; longer drafts are read in parts |
+| `MAX_CHARACTERS` / `MAX_LOCATIONS` | Size of the cast and location list |
+| `TARGET_DURATION_SECONDS` / `SHOT_COUNT` / `SHOT_LENGTH_SECONDS` | Movie shape (`SHOT_LENGTH_SECONDS` is the average; beats are budgeted individually) |
 | `MAX_RETRIES_PER_SHOT` | Retries per provider call before fallback |
 | `MAX_MOVIES_PER_SESSION` | Per-session quota (default 1) |
 | `FAILED_SHOT_FALLBACK` | `hold_still` (default) or `drop_shot` |
@@ -187,6 +224,7 @@ to tune one movie without touching `.env`:
   count to this length at the chosen seconds-per-shot.
 - **Number of shots** (6–20) and **seconds per shot** (4–10) — the movie shape.
   An explicit shot count overrides the length-based auto-fit.
+- **Ending** — teaser, or auto (full arc only if the draft is finished).
 - **Visual style** — free-text direction woven into the style + every shot
   prompt (e.g. "moody noir, neon-lit, watercolor").
 - **Background music volume** (0–100%) — a slider for how loud the ducked score
@@ -214,7 +252,9 @@ The job always reaches a finished movie or a clear terminal error:
   anchor image (preserving narration alignment), or `drop_shot` removes the shot.
 - A **narration** line that fails → that shot plays with no narration.
 - The **music** track that fails → the film plays with no score.
-- A **malformed LLM plan** → one repair attempt; if it still fails, the job
+- A **reference image** that fails → it is omitted and the shot uses the rest.
+- One unreadable **part of a long draft** → skipped with a log line.
+- A **malformed LLM plan** (bible, beats or shot list) → one repair attempt; if it still fails, the job
   stops with a terminal error **before any paid video work**, so money is never
   spent on a broken plan.
 
@@ -244,11 +284,12 @@ novel-to-movie/
     orchestrator.py       Runs steps 3–10, emits progress, owns fallbacks
     state.py              In-memory session store (+ optional SQLite mirror)
     ffmpeg_utils.py       FFmpeg/FFprobe wrappers
-    steps/                step03_extract … step10_assemble
+    llm_json.py           Parse + validate + one-repair helper for JSON LLM passes
+    steps/                step03_extract, step04a_bible, step04_condense … step10_assemble
     providers/            base interfaces + anthropic / aggregator / elevenlabs / mock
   web/                    index.html, style.css, app.js (single light-mode page)
   storage/sessions/       per-session working folders (gitignored)
-  tests/                  sample_novel.txt + end-to-end mock test
+  tests/                  sample_novel.txt, end-to-end mock test, adaptation + reference unit tests
 ```
 
 ---
@@ -261,10 +302,15 @@ over time. Each real adapter carries an `OPERATOR VERIFY` note describing what t
 confirm against current docs:
 
 - `providers/llm_anthropic.py` — endpoint, `anthropic-version`, `LLM_MODEL`.
-- `providers/_aggregator_client.py` — base URLs, auth header, result field names
-  for your chosen fal.ai / Replicate models.
-- `providers/images_aggregator.py`, `video_aggregator.py`, `music_aggregator.py`
-  — each model's input schema (e.g. duration units, `image_url` for i2v).
+- `providers/_aggregator_client.py` — base URLs, auth header, and whether your
+  models accept base64 `data:` URIs for image inputs (`image_reference`). fal's
+  pages for the default models document those fields only as URLs.
+- `providers/images_aggregator.py`, `video_aggregator.py` — request bodies were
+  written against fal's published schemas for Nano Banana Pro and Kling O3
+  reference-to-video (December 2026) and are covered by unit tests, but they
+  have **not been run against the live API from this repository**. Do one
+  short real run (set **Movie length** to 30 s) before a full film.
+- `providers/music_aggregator.py` — the model's input schema.
 - `providers/tts_elevenlabs.py` — **replace `TTS_VOICE_ID`** with a real voice id
   and confirm the TTS `model_id`.
 

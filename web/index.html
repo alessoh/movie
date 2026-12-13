@@ -10,8 +10,9 @@
   <main class="wrap">
     <header>
       <h1>Novel&nbsp;→&nbsp;Movie</h1>
-      <p class="tagline">Upload a novel and we'll condense it into a two-minute film —
-        real generated video clips, one narrator, one score. Free, no login.</p>
+      <p class="tagline">Upload a novel or a draft in progress and we'll turn it into a
+        short film: consistent characters, real generated video clips, one narrator,
+        one score. Free, no login.</p>
     </header>
 
     <!-- Upload view -->
@@ -48,7 +49,16 @@
             <label>
               <span>Seconds per shot</span>
               <input type="number" id="opt-shot-length" min="4" max="10" step="1" />
-              <small>4–10 seconds.</small>
+              <small>Average; turning points run longer. 4–10 seconds.</small>
+            </label>
+
+            <label class="full">
+              <span>Ending</span>
+              <select id="opt-ending">
+                <option value="teaser">Teaser: stop on the open question</option>
+                <option value="auto">Auto: full arc if the draft is finished, teaser if not</option>
+              </select>
+              <small>Nothing beyond the written pages is ever invented.</small>
             </label>
           </div>
         </fieldset>
@@ -65,7 +75,7 @@
 
             <label class="full">
               <span>Video model</span>
-              <input type="text" id="opt-video" maxlength="200" placeholder="image-to-video model id" />
+              <input type="text" id="opt-video" maxlength="200" placeholder="video model id" />
               <small>Changes how closely shots follow the story. Blank = default.</small>
             </label>
           </div>

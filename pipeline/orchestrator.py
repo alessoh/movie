@@ -1,6 +1,6 @@
 """Orchestrator.
 
-Runs steps 3 through 10 in order as a single straight-through sequence,
+Runs steps 3 through 10 (including 4a, the story bible) in order as a single straight-through sequence,
 emitting progress to the state store after each meaningful unit of work, and
 owning the section-9 graceful-degradation contract.  The job always finishes
 with a movie file or ends with a clear terminal error; it never waits for a
@@ -21,6 +21,7 @@ from pipeline.state import store
 from pipeline.steps import (
     step03_extract,
     step04_condense,
+    step04a_bible,
     step05_shotlist,
     step06_anchors,
     step07_clips,
@@ -89,6 +90,10 @@ def _job_settings(options: dict):
         per_shot = shot_length or settings.shot_length_seconds
         shot_count = max(6, min(20, round(target_duration / max(1, per_shot))))
 
+    ending_mode = (_str("ending_mode", 20) or "").lower()
+    if ending_mode in ("teaser", "auto"):
+        overrides["ending_mode"] = ending_mode
+
     for key, val in (
         ("video_model", _str("video_model")),
         ("music_model", _str("music_model")),
@@ -116,33 +121,70 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
     except Exception as exc:
         raise _TerminalError(f"Could not read the uploaded file: {exc}")
 
-    # --- Step 4: condensation --------------------------------------------
-    store.set_phase(token, "shaping", "Shaping a two-minute story", progress=12)
+    # --- Step 4a: story bible (the film's memory) -------------------------
+    store.set_phase(token, "studying", "Studying your characters and places", progress=9)
     try:
-        beats = step04_condense.condense(providers.llm, story_text, cfg)
+        bible = step04a_bible.build_bible(
+            providers.llm, story_text, cfg, log=lambda m: store.add_message(token, m)
+        )
     except Exception as exc:
-        # Language-model structure failed: stop before any paid video work.
+        # Language-model structure failed: stop before any paid media work.
+        raise _TerminalError(f"Could not build the story bible: {exc}")
+    _save_json(work_dir / "bible.json", bible)
+    status = bible["draft_status"]
+    store.add_message(
+        token,
+        f"Story bible: {len(bible['characters'])} character(s), "
+        f"{len(bible['locations'])} location(s), {len(bible['events'])} event(s); "
+        f"draft is {'finished' if status['is_complete'] else 'unfinished'}.",
+    )
+
+    # --- Step 4: beat sheet ----------------------------------------------
+    store.set_phase(token, "shaping", "Shaping the story", progress=15)
+    try:
+        beats = step04_condense.condense(providers.llm, bible, cfg)
+    except Exception as exc:
         raise _TerminalError(f"Could not condense the story: {exc}")
+    _save_json(work_dir / "beats.json", beats)
+    if beats["ending"] == "teaser":
+        store.add_message(
+            token,
+            "Ending: teaser. The film stops on the open question and adds "
+            "nothing beyond the written pages.",
+        )
 
     # --- Step 5: shot list -----------------------------------------------
     store.set_phase(token, "planning", "Planning the shots", progress=22)
     try:
-        shot_list = step05_shotlist.build_shot_list(providers.llm, beats, cfg)
+        shot_list = step05_shotlist.build_shot_list(providers.llm, beats, bible, cfg)
     except Exception as exc:
         # Malformed plan after one repair attempt -> terminal, money unspent.
         raise _TerminalError(f"Could not build a valid shot list: {exc}")
     _save_json(work_dir / "shot_list.json", shot_list)
-    store.add_message(token, f"Planned {len(shot_list['shots'])} shots: \"{shot_list.get('title','')}\"")
+    scenes = len({sh["scene"] for sh in shot_list["shots"]})
+    store.add_message(
+        token,
+        f"Planned {len(shot_list['shots'])} shots in {scenes} scene(s): "
+        f"\"{shot_list.get('title','')}\"",
+    )
 
-    # --- Step 6: anchors -------------------------------------------------
+    # --- Step 6: reference library ---------------------------------------
     store.set_phase(token, "designing", "Designing your characters", progress=30)
     anchors = step06_anchors.build_anchors(
         providers.image, shot_list, work_dir,
         progress=lambda m: store.add_message(token, m),
+        cfg=cfg,
     )
 
     # --- Step 7: clips (the real-video core) -----------------------------
     store.set_phase(token, "filming", "Filming the shots", progress=40)
+    if getattr(providers.video, "supports_references", False):
+        store.add_message(token, "Conditioning every shot on the locked reference library.")
+    else:
+        store.add_message(
+            token,
+            "Video model takes one image per shot; chaining frames within scenes instead.",
+        )
 
     def clip_progress(cur: int, total: int, msg: str) -> None:
         # Spread the filming phase across the 40..78 progress band.
@@ -150,7 +192,7 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
         store.add_message(token, msg, progress=pct)
 
     clip_results = step07_clips.generate_clips(
-        providers.video, shot_list, anchors, work_dir, progress=clip_progress
+        providers.video, shot_list, anchors, work_dir, progress=clip_progress, cfg=cfg
     )
     degraded = sum(1 for r in clip_results if r.get("degraded"))
     dropped = sum(1 for r in clip_results if r.get("dropped"))
@@ -167,7 +209,7 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
         store.add_message(token, msg, progress=pct)
 
     step08_narration.generate_narration(
-        providers.tts, clip_results, work_dir, progress=narr_progress
+        providers.tts, clip_results, work_dir, progress=narr_progress, cfg=cfg
     )
 
     # --- Step 9: music ---------------------------------------------------
@@ -180,6 +222,7 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
     music_path = step09_music.generate_music(
         providers.music, shot_list, total_duration, work_dir,
         log=lambda m: store.add_message(token, m),
+        cfg=cfg,
     )
     if music_path is None:
         store.add_message(token, "Music generation failed; the film will play without a score.")
@@ -203,6 +246,7 @@ def _log_chosen_settings(token: str, cfg) -> None:
         f"shots={cfg.shot_count}x{cfg.shot_length_seconds}s",
         f"target~{cfg.shot_count * cfg.shot_length_seconds}s",
         f"video={cfg.video_model}",
+        f"ending={cfg.ending_mode}",
         f"music={cfg.music_model}@{int(cfg.music_volume * 100)}%",
     ]
     if (cfg.style_guidance or "").strip():

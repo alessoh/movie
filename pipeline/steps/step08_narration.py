@@ -23,7 +23,9 @@ def generate_narration(
     clip_results: List[dict],
     work_dir: Path,
     progress: Optional[ProgressFn] = None,
+    cfg=None,
 ) -> List[dict]:
+    cfg = cfg or settings
     narr_dir = work_dir / "narration"
     narr_dir.mkdir(parents=True, exist_ok=True)
     active = [r for r in clip_results if not r.get("dropped")]
@@ -38,7 +40,7 @@ def generate_narration(
         if progress:
             progress(n, total, f"Recording narration {n} of {total}")
         out_path = narr_dir / f"narr_{shot['index']:02d}.mp3"
-        audio, err = _synthesize_with_retry(tts, text, out_path)
+        audio, err = _synthesize_with_retry(tts, text, out_path, cfg)
         if audio is None and progress:
             reason = f": {err}" if err else ""
             progress(n, total, f"Narration for shot {shot['index']} failed; shot will be silent{reason}")
@@ -46,9 +48,9 @@ def generate_narration(
     return clip_results
 
 
-def _synthesize_with_retry(tts: TTSProvider, text: str, out_path: Path):
+def _synthesize_with_retry(tts: TTSProvider, text: str, out_path: Path, cfg=None):
     """Return (audio_path, last_error)."""
-    attempts = settings.max_retries_per_shot + 1
+    attempts = (cfg or settings).max_retries_per_shot + 1
     last_error = None
     for attempt in range(attempts):
         try:

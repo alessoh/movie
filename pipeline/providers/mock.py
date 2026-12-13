@@ -29,23 +29,90 @@ def _run(cmd: list[str]) -> None:
 
 
 class MockLLMProvider(LLMProvider):
-    """Returns a small fixed beats/shot-list payload regardless of input."""
+    """Returns small fixed payloads, one per planning pass, regardless of input."""
 
     def complete(self, system: str, prompt: str, max_tokens: int = 4000) -> str:
-        # Route on markers the pipeline itself controls: the shot-list pass
-        # announces itself in its SYSTEM prompt and embeds the "style_prompt"
-        # schema key in its instructions.  Never key on the user's novel text,
-        # which is embedded in the condensation prompt; a novel that merely
-        # contains the word "shot" must not flip this into a shot-list reply.
-        if "shot list" in system.lower() or '"style_prompt"' in prompt:
+        # Route on markers the pipeline itself controls (each pass announces
+        # itself in its SYSTEM prompt).  Never key on the user's novel text,
+        # which is embedded in the prompts; a novel that merely contains the
+        # word "shot" must not flip this into a shot-list reply.
+        sys_l = system.lower()
+        if "chapter notes" in sys_l:
+            return json.dumps(self._notes())
+        if "story bible" in sys_l:
+            return json.dumps(self._bible())
+        if "shot list" in sys_l:
             return json.dumps(self._shot_list())
-        # Condensation pass: return beats JSON.
         return json.dumps(self._beats())
+
+    @staticmethod
+    def _notes() -> dict:
+        return {
+            "summary": "The hero travels and meets a guide.",
+            "events": ["The hero sets out.", "The hero meets the guide."],
+            "characters": [{"name": "The Hero"}, {"name": "The Guide"}],
+            "locations": [{"name": "The Harbor"}],
+            "dialogue": [],
+            "ends_unresolved": True,
+        }
+
+    @staticmethod
+    def _bible() -> dict:
+        return {
+            "title": "The Mock Chronicle",
+            "synopsis": "A test hero journeys through a deterministic world.",
+            "draft_status": {
+                "is_complete": False,
+                "last_event": "The hero reaches the sealed gate.",
+                "open_question": "What waits behind the gate?",
+            },
+            "characters": [
+                {
+                    "name": "The Hero", "role": "protagonist",
+                    "appearance": "a weathered traveler in her thirties, short dark hair",
+                    "wardrobe": "a grey wool cloak over a blue tunic",
+                    "defining_props": ["a brass lantern"],
+                    "appearance_inferred": False,
+                    "voice": "low, warm, unhurried", "speech_style": "plain and dry",
+                },
+                {
+                    "name": "The Guide", "role": "supporting",
+                    "appearance": "a tall old man with a white beard",
+                    "wardrobe": "a patched green coat",
+                    "defining_props": [], "appearance_inferred": True,
+                    "voice": "thin and quick", "speech_style": "riddling",
+                },
+            ],
+            "locations": [
+                {"name": "The Harbor", "description": "a foggy stone harbor",
+                 "time_of_day": "dawn", "lighting": "soft grey light", "palette": "teal and slate"},
+                {"name": "The Gate", "description": "a sealed iron gate in a cliff",
+                 "time_of_day": "dusk", "lighting": "amber backlight", "palette": "amber and black"},
+            ],
+            "events": [
+                {"summary": "The hero sets out from the harbor.",
+                 "location": "The Harbor", "characters": ["The Hero"]},
+                {"summary": "The hero meets the guide.",
+                 "location": "The Harbor", "characters": ["The Hero", "The Guide"]},
+                {"summary": "They reach the sealed gate.",
+                 "location": "The Gate", "characters": ["The Hero", "The Guide"]},
+            ],
+            "key_dialogue": [
+                {"character": "The Guide", "line": "Every gate asks a price.",
+                 "context": "at the gate"},
+            ],
+        }
 
     @staticmethod
     def _beats() -> dict:
         beats = [
-            {"index": i + 1, "moment": f"Mock story beat number {i + 1}."}
+            {
+                "index": i + 1,
+                "moment": f"Mock story beat number {i + 1}.",
+                "seconds": 12 if i in (0, 14) else 8,
+                "location_id": "loc1" if i < 8 else "loc2",
+                "character_ids": ["c1"] if i % 3 else ["c1", "c2"],
+            }
             for i in range(15)
         ]
         return {
@@ -61,19 +128,22 @@ class MockLLMProvider(LLMProvider):
             shots.append(
                 {
                     "index": i + 1,
-                    "duration_seconds": 8,
+                    "location_id": "loc1" if i < 8 else "loc2",
+                    "character_ids": [] if i in (0, 8) else (["c1"] if i % 3 else ["c1", "c2"]),
+                    "shot_type": "establishing" if i in (0, 8) else "character",
+                    "shot_size": "wide" if i in (0, 8) else "close_up",
+                    "angle": "eye_level",
+                    "camera_move": "push_in" if i % 2 else "static",
                     "visual_prompt": f"Mock visual for shot {i + 1}, a wide cinematic frame.",
                     "narration": f"In the {_ordinal(i + 1)} moment, our hero presses onward.",
-                    "character_ids": ["c1"],
+                    "dialogue": (
+                        {"character_id": "c2", "line": "every gate asks a price"}
+                        if i == 12 else None
+                    ),
                 }
             )
         return {
-            "title": "The Mock Chronicle",
-            "logline": "A test hero journeys through a deterministic world to prove the pipeline works.",
             "style_prompt": "muted teal-and-amber palette, soft cinematic lighting, painterly mood",
-            "characters": [
-                {"id": "c1", "name": "The Hero", "appearance_prompt": "a weathered traveler in a grey cloak"}
-            ],
             "shots": shots,
         }
 
@@ -90,7 +160,11 @@ def _ordinal(n: int) -> str:
 class MockImageProvider(ImageProvider):
     """Generates a simple solid-color PNG via FFmpeg's color source."""
 
-    def generate_image(self, prompt: str, out_path: Path) -> Path:
+    # Behaves like a reference-capable model so mock runs exercise the full
+    # reference library (turnaround sheets, palette-matched location plates).
+    supports_references = True
+
+    def generate_image(self, prompt: str, out_path: Path, reference_images=None) -> Path:
         color = _COLORS[abs(hash(prompt)) % len(_COLORS)]
         _run(
             [
@@ -107,7 +181,11 @@ class MockImageProvider(ImageProvider):
 class MockVideoProvider(VideoProvider):
     """Generates a short solid-color clip of the requested duration."""
 
-    def generate_clip(self, prompt, anchor_image, duration_seconds, out_path) -> Path:
+    supports_references = True
+
+    def generate_clip(
+        self, prompt, anchor_image, duration_seconds, out_path, references=None
+    ) -> Path:
         color = _COLORS[abs(hash(prompt)) % len(_COLORS)]
         d = max(1, int(duration_seconds))
         _run(

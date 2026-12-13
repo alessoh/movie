@@ -37,7 +37,8 @@ class AnthropicLLMProvider(LLMProvider):
             "system": system,
             "messages": [{"role": "user", "content": prompt}],
         }
-        with httpx.Client(timeout=120) as client:
+        # A whole draft in, a full bible out: allow well beyond the old 120 s.
+        with httpx.Client(timeout=600) as client:
             resp = client.post(_API_URL, headers=headers, json=body)
             resp.raise_for_status()
             data = resp.json()

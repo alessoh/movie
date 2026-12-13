@@ -8,6 +8,18 @@ settings, `log.txt`). It leads with durable *techniques* and treats specific *mo
 as replaceable — the AI-video market is moving faster than its own documentation, so every
 model/price below should be re-confirmed on the provider's live page at build time.
 
+> **Status, December 2026.** Implemented: story bible with chapter-by-chapter
+> reading (§B1), beat sheet with a screen-time budget (§B2), bible-driven clip
+> prompts (§B4), character sheets and a locked reference library (§A1, §A3),
+> multi-reference video (§A2), scene grouping, intra-scene frame chaining as the
+> single-image fallback, camera-language fields, variable pacing, and
+> cut-versus-dissolve transitions (§C). Also new and not in this document:
+> draft-status detection with a teaser ending for unfinished drafts, and a
+> `dialogue` field on shots that carries real lines for the lip-sync stage.
+> Still open: continuity-critic pass (§B3), color-match pass (§C), ambient
+> audio and character voices (§D), storyboard approval (§E), per-shot model
+> routing (§F), production hardening (§G).
+
 ---
 
 ## 1. Where the project stands

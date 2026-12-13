@@ -160,3 +160,24 @@ def download(url: str, out_path: Path) -> Path:
     if out_path.stat().st_size == 0:
         raise RuntimeError(f"downloaded empty file from {url}")
     return out_path
+
+
+def image_reference(path: Path) -> str:
+    """Return a value usable for an image-URL input field.
+
+    The image is inlined as a base64 ``data:`` URI (what the official
+    ``fal_client.encode_file`` produces), which avoids any dependency on a
+    separate file-upload endpoint.
+
+    OPERATOR VERIFY: the fal pages for Kling O3 reference-to-video and Nano
+    Banana Pro edit document these fields only as URLs and do not state whether
+    data URIs are accepted.  If a model rejects them, upload the file to hosted
+    storage (for example with the official ``fal-client`` SDK) and return that
+    https URL here instead; nothing else needs to change.
+    """
+    import base64
+    import mimetypes
+
+    mime = mimetypes.guess_type(str(path))[0] or "image/png"
+    b64 = base64.b64encode(Path(path).read_bytes()).decode()
+    return f"data:{mime};base64,{b64}"

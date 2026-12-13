@@ -150,7 +150,8 @@ h1 {
   color: var(--ink);
 }
 .settings-grid label.full { grid-column: 1 / -1; }
-.settings-grid input {
+.settings-grid input,
+.settings-grid select {
   padding: 9px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -159,7 +160,8 @@ h1 {
   background: #fff;
   color: var(--ink);
 }
-.settings-grid input:focus {
+.settings-grid input:focus,
+.settings-grid select:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(59, 91, 219, 0.12);

@@ -67,13 +67,42 @@ class Settings:
     aggregator: str = field(default_factory=lambda: _get("AGGREGATOR", "fal"))
 
     # Model identifiers
-    llm_model: str = field(default_factory=lambda: _get("LLM_MODEL", "claude-sonnet-4-6"))
-    image_model: str = field(default_factory=lambda: _get("IMAGE_MODEL", "fal-ai/flux/dev"))
+    llm_model: str = field(default_factory=lambda: _get("LLM_MODEL", "claude-sonnet-5-5"))
+    image_model: str = field(default_factory=lambda: _get("IMAGE_MODEL", "fal-ai/nano-banana-pro"))
+    # Image model that accepts reference images (``image_urls``).  Used to draw
+    # a character's turnaround sheet FROM their front portrait, and location
+    # plates in the film's palette.  Blank = no reference-conditioned images
+    # (sheets are skipped; identity then rests on the front portrait alone).
+    image_edit_model: str = field(
+        default_factory=lambda: _get("IMAGE_EDIT_MODEL", "fal-ai/nano-banana-pro/edit")
+    )
     video_model: str = field(
         default_factory=lambda: _get(
-            "VIDEO_MODEL", "fal-ai/kling-video/v1/standard/image-to-video"
+            "VIDEO_MODEL", "fal-ai/kling-video/o3/standard/reference-to-video"
         )
     )
+    # How clips are conditioned on the reference library:
+    #   auto     -> multi-reference when the model id is a reference-to-video
+    #               endpoint, otherwise the legacy single ``image_url`` seed
+    #   elements -> force the multi-reference payload
+    #   single   -> force the legacy single-image payload
+    video_reference_mode: str = field(
+        default_factory=lambda: _get("VIDEO_REFERENCE_MODE", "auto")
+    )
+    # Hard cap on references per clip (character elements + location plate +
+    # style frame + start frame).  Kling O3 documents 4 in its tightest case.
+    video_max_references: int = field(
+        default_factory=lambda: _get_int("VIDEO_MAX_REFERENCES", 4)
+    )
+    # Start each shot from the previous shot's last frame WITHIN a scene:
+    #   auto -> only when the model cannot take multiple references (fallback)
+    #   on   -> always;  off -> never
+    video_chain_frames: str = field(
+        default_factory=lambda: _get("VIDEO_CHAIN_FRAMES", "auto")
+    )
+    # Clip length bounds the video model accepts (Kling O3: 3-15 s).
+    video_min_seconds: int = field(default_factory=lambda: _get_int("VIDEO_MIN_SECONDS", 3))
+    video_max_seconds: int = field(default_factory=lambda: _get_int("VIDEO_MAX_SECONDS", 15))
     music_model: str = field(default_factory=lambda: _get("MUSIC_MODEL", "fal-ai/stable-audio"))
     # Many music models cap clip length (Stable Audio ~47s). We request at most
     # this many seconds and loop the track to fill the movie. 0 = no cap.
@@ -84,6 +113,18 @@ class Settings:
     tts_voice_id: str = field(default_factory=lambda: _get("TTS_VOICE_ID", "narrator-default"))
     # Per-job only (never from env): extra visual direction appended to prompts.
     style_guidance: str = ""
+
+    # Adaptation
+    # How the film ends:
+    #   teaser -> always stop on the story's open question (right for a partial
+    #             draft: nothing beyond the written pages is invented)
+    #   auto   -> teaser when the draft is unfinished, full arc when it is done
+    ending_mode: str = field(default_factory=lambda: _get("ENDING_MODE", "teaser"))
+    # Largest manuscript slice sent to the LLM in one call.  Longer drafts are
+    # read chapter by chapter and merged, so the middle is never dropped.
+    llm_context_chars: int = field(default_factory=lambda: _get_int("LLM_CONTEXT_CHARS", 150_000))
+    max_characters: int = field(default_factory=lambda: _get_int("MAX_CHARACTERS", 4))
+    max_locations: int = field(default_factory=lambda: _get_int("MAX_LOCATIONS", 6))
 
     # Movie shape
     target_duration_seconds: int = field(
