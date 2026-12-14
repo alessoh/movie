@@ -169,13 +169,39 @@ function subscribe() {
   }
 }
 
+let pollFailures = 0;
+
 async function poll() {
   try {
     const r = await fetch(`/api/status/${token}`);
+    if (r.status === 404) {
+      // The program no longer knows this session: it was restarted (sessions
+      // live in memory) or the session expired. Waiting will never help.
+      return showError(
+        "This session no longer exists. The program was restarted or the " +
+        "session expired, so nothing is being generated. Press Start over " +
+        "and upload your draft again."
+      );
+    }
     const data = await r.json();
+    pollFailures = 0;
     render(data);
     if (data.ready || data.error) return;
-  } catch (_) {}
+  } catch (_) {
+    // No answer at all: the program is stopped or its window is paused.
+    pollFailures += 1;
+    if (pollFailures >= 4) {
+      $("phase-label").textContent = "Lost contact with the program";
+      const log = $("log");
+      log.innerHTML = "";
+      const li = document.createElement("li");
+      li.textContent =
+        "No reply from the program. Check that the window running " +
+        "\"python main.py\" is still open, and press Enter in it in case " +
+        "it is paused. This page will reconnect by itself.";
+      log.appendChild(li);
+    }
+  }
   setTimeout(poll, 1500);
 }
 
