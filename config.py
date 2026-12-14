@@ -49,6 +49,8 @@ def key_hint(value: str) -> str:
     return f"ends {value[-4:]}" if value else "not set"
 
 STORAGE_DIR = BASE_DIR / "storage" / "sessions"
+# Logs and planning files of past runs (kept after the session is deleted).
+RUN_HISTORY_DIR = BASE_DIR / "run_history"
 WEB_DIR = BASE_DIR / "web"
 
 
@@ -152,6 +154,12 @@ class Settings:
     llm_context_chars: int = field(default_factory=lambda: _get_int("LLM_CONTEXT_CHARS", 150_000))
     max_characters: int = field(default_factory=lambda: _get_int("MAX_CHARACTERS", 4))
     max_locations: int = field(default_factory=lambda: _get_int("MAX_LOCATIONS", 6))
+
+    # Keep each run's log + bible/beats/shot list in run_history/ (no media,
+    # no manuscript).  Set to false on a public deployment.
+    keep_run_records: bool = field(
+        default_factory=lambda: _get("KEEP_RUN_RECORDS", "true").lower() in ("1", "true", "yes")
+    )
 
     # Movie shape
     target_duration_seconds: int = field(

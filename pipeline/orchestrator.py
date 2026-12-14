@@ -11,12 +11,16 @@ threading without rewriting any step.
 """
 from __future__ import annotations
 
+import shutil
+import time
 import traceback
 from dataclasses import replace
 from pathlib import Path
 
-from config import settings
+from config import RUN_HISTORY_DIR, settings
 from pipeline.providers import get_providers
+from pipeline.providers.base import ProviderAccountError
+from pipeline.steps.step07_clips import ClipsFailedError
 from pipeline.state import store
 from pipeline.steps import (
     step03_extract,
@@ -43,10 +47,37 @@ def run_job(token: str) -> None:
         _run(token, session.upload_path, work_dir, cfg)
     except _TerminalError as exc:
         store.fail(token, str(exc))
+    except ProviderAccountError as exc:
+        store.fail(
+            token,
+            f"{exc} The run was stopped at once, so nothing further was "
+            f"generated or charged. Fix the account and run again.",
+        )
+    except ClipsFailedError as exc:
+        store.fail(token, str(exc))
     except Exception as exc:  # noqa: BLE001 - last-resort safety net
         store.fail(token, f"Unexpected failure: {exc}")
         # Keep a trace in the message log for the operator.
         store.add_message(token, traceback.format_exc().splitlines()[-1])
+    finally:
+        _keep_run_record(work_dir, cfg)
+
+
+def _keep_run_record(work_dir: Path, cfg) -> None:
+    """Copy the run's log and planning files (never the manuscript or media)
+    to ``run_history/`` so they outlive the session's one-hour cleanup and a
+    failed run can still be diagnosed the next day."""
+    if not cfg.keep_run_records:
+        return
+    try:
+        dest = RUN_HISTORY_DIR / time.strftime("%Y%m%d-%H%M%S")
+        dest.mkdir(parents=True, exist_ok=True)
+        for name in ("log.txt", "bible.json", "beats.json", "shot_list.json"):
+            src = work_dir / name
+            if src.exists():
+                shutil.copy2(src, dest / name)
+    except OSError:
+        pass  # a record is a convenience, never a reason to fail a job
 
 
 class _TerminalError(Exception):

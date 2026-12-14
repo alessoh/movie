@@ -254,3 +254,109 @@ def test_assembly_cuts_inside_scenes_and_dissolves_between_them(tmp_path):
     # 15 s of footage, ONE dissolve (between the two scenes) of 0.5 s.
     # Crossfading every shot, as before, would have given 13.0 s.
     assert abs(ff.probe_duration(out) - 14.5) < 0.25
+
+
+# --- failure handling (replays the December 2026 "Exhausted balance" run) ----
+BALANCE = '{"detail":"User is locked. Reason: Exhausted balance. Top up your balance at fal.ai/dashboard/billing."}'
+
+
+def test_fal_account_refusal_becomes_an_account_error():
+    import httpx
+
+    from pipeline.providers import _aggregator_client as agg
+    from pipeline.providers.base import ProviderAccountError
+
+    resp = httpx.Response(403, text=BALANCE, request=httpx.Request("POST", "https://queue.fal.run/x"))
+    try:
+        agg._raise_for_status(resp)
+    except ProviderAccountError as exc:
+        assert "Exhausted balance" in str(exc) and "403" in str(exc)
+    else:
+        raise AssertionError("403 must raise ProviderAccountError")
+    # A validation error is NOT an account error: it stays a per-shot failure.
+    bad = httpx.Response(422, text="{}", request=httpx.Request("POST", "https://queue.fal.run/x"))
+    try:
+        agg._raise_for_status(bad)
+    except ProviderAccountError:
+        raise AssertionError("422 must not be treated as an account error")
+    except httpx.HTTPStatusError:
+        pass
+
+
+class _Refusing(SpyVideo):
+    def __init__(self, exc):
+        super().__init__()
+        self.exc = exc
+
+    def generate_clip(self, prompt, anchor_image, duration_seconds, out_path, references=None):
+        self.calls.append(Path(out_path).name)
+        raise self.exc
+
+
+def test_exhausted_balance_stops_at_the_first_shot(tmp_path):
+    from pipeline.providers.base import ProviderAccountError
+
+    shot_list = _shot_list()
+    vid = _Refusing(ProviderAccountError("fal.ai refused the request (HTTP 403): Exhausted balance"))
+    try:
+        step07_clips.generate_clips(vid, shot_list, _fake_anchors(tmp_path), tmp_path, cfg=FAST)
+    except ProviderAccountError:
+        pass
+    else:
+        raise AssertionError("must stop")
+    assert vid.calls == ["shot_01.mp4"]  # not 15 attempts, and no stills
+
+
+def test_three_failures_at_the_start_stop_the_run(tmp_path):
+    shot_list = _shot_list()
+    vid = _Refusing(RuntimeError("422 unknown field elements"))
+    try:
+        # drop_shot: the placeholder anchors here are not real images to hold.
+        cfg = replace(FAST, failed_shot_fallback="drop_shot")
+        step07_clips.generate_clips(vid, shot_list, _fake_anchors(tmp_path), tmp_path, cfg=cfg)
+    except step07_clips.ClipsFailedError as exc:
+        assert "first 3 shots" in str(exc) and "unknown field elements" in str(exc)
+    else:
+        raise AssertionError("must stop")
+    assert len(vid.calls) == 3
+
+
+def test_a_mostly_failed_film_is_an_error_not_a_slideshow(tmp_path):
+    shot_list = _shot_list()
+    anchors = step06_anchors.build_anchors(MockImageProvider(), shot_list, tmp_path, cfg=FAST)
+    fail = {f"shot_{i:02d}.mp4" for i in range(2, 11)}  # 9 of 15 fail, first succeeds
+    try:
+        step07_clips.generate_clips(SpyVideo(fail_on=fail), shot_list, anchors, tmp_path, cfg=FAST)
+    except step07_clips.ClipsFailedError as exc:
+        assert "9 of 15" in str(exc)
+    else:
+        raise AssertionError("must refuse to deliver")
+
+
+def test_job_reports_the_account_error_and_keeps_a_record(tmp_path, monkeypatch):
+    import shutil as sh
+
+    import config
+    from pipeline import orchestrator
+    from pipeline.providers import get_providers
+    from pipeline.providers.base import ProviderAccountError
+    from pipeline.state import store
+
+    bundle = get_providers(settings)
+    bundle.video = _Refusing(ProviderAccountError("fal.ai refused the request (HTTP 403): User is locked. Reason: Exhausted balance."))
+    monkeypatch.setattr(orchestrator, "get_providers", lambda cfg=None: bundle)
+    monkeypatch.setattr(orchestrator, "RUN_HISTORY_DIR", tmp_path / "hist")
+
+    session = store.create()
+    upload = Path(session.work_dir) / "upload.txt"
+    sh.copy(ROOT / "tests" / "sample_novel.txt", upload)
+    session.upload_path = str(upload)
+    orchestrator.run_job(session.token)
+
+    s = store.get(session.token)
+    assert s.status == "error" and not s.movie_path
+    assert "Exhausted balance" in s.error and "stopped at once" in s.error
+    kept = list((tmp_path / "hist").glob("*/log.txt"))
+    assert len(kept) == 1 and "Exhausted balance" in kept[0].read_text()
+    assert (kept[0].parent / "shot_list.json").exists()
+    sh.rmtree(session.work_dir, ignore_errors=True)

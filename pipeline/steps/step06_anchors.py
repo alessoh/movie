@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from config import settings
-from pipeline.providers.base import ImageProvider
+from pipeline.providers.base import ImageProvider, ProviderAccountError
 
 ProgressFn = Callable[[str], None]
 
@@ -54,6 +54,8 @@ def build_anchors(
         try:
             image.generate_image(prompt, path, reference_images=refs or None)
             return path
+        except ProviderAccountError:
+            raise  # no balance / bad key: every later call would fail too
         except Exception as exc:  # noqa: BLE001 - degrade gracefully
             say(f"{label} failed, continuing without it ({exc}).")
             return None
@@ -81,7 +83,9 @@ def build_anchors(
         front = make(
             f"Character reference portrait of {name}: {look}. Facing the camera, "
             f"head and shoulders, neutral expression, plain neutral background, "
-            f"even soft light. {style_prompt}. No text.",
+            f"even soft light, nothing in the background. {style_prompt}. "
+            f"Original costume design: no logos, emblems or insignia from any "
+            f"existing film, show or brand. No text.",
             anchors_dir / f"char_{cid}.png",
             f"Portrait for {name}",
         )

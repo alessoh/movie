@@ -39,6 +39,12 @@ class ClipReferences:
         )
 
 
+class ProviderAccountError(RuntimeError):
+    """The provider refused a request for an account-level reason: no balance,
+    a locked account, or a rejected key.  Retrying, or moving on to the next
+    shot, cannot help, so the job must stop and say so."""
+
+
 class LLMProvider(abc.ABC):
     """Large language model used for the bible, beat and shot-list passes."""
 

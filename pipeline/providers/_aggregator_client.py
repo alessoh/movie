@@ -24,6 +24,8 @@ import httpx
 
 from config import settings
 
+from .base import ProviderAccountError
+
 _POLL_INTERVAL = 3.0
 _POLL_TIMEOUT = 600.0  # 10 minutes hard ceiling per generation
 
@@ -33,6 +35,24 @@ def _auth_headers() -> Dict[str, str]:
         return {"Authorization": f"Bearer {settings.aggregator_api_key}"}
     # fal.ai
     return {"Authorization": f"Key {settings.aggregator_api_key}"}
+
+
+def _raise_for_status(resp: httpx.Response) -> None:
+    """Like ``resp.raise_for_status()``, but an account-level refusal (no
+    balance, locked account, bad key) becomes a ``ProviderAccountError`` that
+    carries the provider's own explanation and stops the whole job."""
+    if resp.status_code in (401, 402, 403):
+        detail = ""
+        try:
+            body = resp.json()
+            detail = str(body.get("detail") or body.get("error") or body)
+        except Exception:  # noqa: BLE001 - body was not JSON
+            detail = (resp.text or "")[:300]
+        name = "Replicate" if settings.aggregator == "replicate" else "fal.ai"
+        raise ProviderAccountError(
+            f"{name} refused the request (HTTP {resp.status_code}): {detail[:300]}"
+        )
+    resp.raise_for_status()
 
 
 def submit_and_wait(model_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -55,7 +75,7 @@ def _fal_submit_and_wait(model_id: str, payload: Dict[str, Any]) -> Dict[str, An
     headers = _auth_headers()
     with httpx.Client(timeout=60) as client:
         resp = client.post(submit_url, headers=headers, json=payload)
-        resp.raise_for_status()
+        _raise_for_status(resp)
         job = resp.json()
 
         status_url = job.get("status_url")
@@ -89,7 +109,7 @@ def _replicate_submit_and_wait(model_id: str, payload: Dict[str, Any]) -> Dict[s
     url = f"https://api.replicate.com/v1/models/{model_id}/predictions"
     with httpx.Client(timeout=60) as client:
         resp = client.post(url, headers=headers, json={"input": payload})
-        resp.raise_for_status()
+        _raise_for_status(resp)
         pred = resp.json()
         get_url = pred.get("urls", {}).get("get")
         deadline = time.monotonic() + _POLL_TIMEOUT

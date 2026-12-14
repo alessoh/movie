@@ -22,10 +22,23 @@ from typing import Callable, Dict, List, Optional
 
 from config import settings
 from pipeline import ffmpeg_utils as ff
-from pipeline.providers.base import CharacterRef, ClipReferences, VideoProvider
+from pipeline.providers.base import (
+    CharacterRef, ClipReferences, ProviderAccountError, VideoProvider,
+)
 from pipeline.steps.step06_anchors import anchor_for_shot
 
 ProgressFn = Callable[[int, int, str], None]  # (current, total, message)
+
+# Give up when this many shots in a row fail before any shot has succeeded:
+# the cause is then systemic (wrong model id, rejected request shape), and
+# filming the remaining shots would only waste time and money.
+_MAX_FAILURES_BEFORE_FIRST_SUCCESS = 3
+# A film in which more than this share of shots are stills is not a film.
+_MAX_FAILED_FRACTION = 0.5
+
+
+class ClipsFailedError(RuntimeError):
+    """Too few shots could be generated to deliver a film."""
 
 _SIZE_WORDS = {
     "extreme_wide": "Extreme wide shot",
@@ -71,6 +84,7 @@ def generate_clips(
     multi_ref = bool(getattr(video, "supports_references", False))
     chain = _chain_enabled(cfg, multi_ref)
     prev: Optional[dict] = None  # last result, for frame chaining
+    last_error: Optional[str] = None
 
     for n, shot in enumerate(shots, start=1):
         if progress:
@@ -86,16 +100,17 @@ def generate_clips(
         # A single-image model can only take one seed: prefer continuity.
         anchor = start_frame or still
         prompt = build_clip_prompt(shot_list, shot, describe_looks=not multi_ref)
-        clip, last_error = _generate_with_retry(
+        clip, error = _generate_with_retry(
             video, prompt, shot, anchor, out_path, references, cfg
         )
+        last_error = error or last_error
 
         if clip is not None:
             result = {"index": shot["index"], "shot": shot, "clip": clip, "degraded": False, "dropped": False}
         else:
             # All retries exhausted -> surface the real reason, then fall back.
-            if progress and last_error:
-                progress(n, total, f"Shot {n} clip failed: {last_error}")
+            if progress and error:
+                progress(n, total, f"Shot {n} clip failed: {error}")
             if cfg.failed_shot_fallback.lower() == "drop_shot":
                 if progress:
                     progress(n, total, f"Shot {n} failed; dropping it from the film.")
@@ -107,6 +122,20 @@ def generate_clips(
                 result = {"index": shot["index"], "shot": shot, "clip": held, "degraded": True, "dropped": held is None}
         results.append(result)
         prev = result
+
+        failed = sum(1 for r in results if r["degraded"] or r["dropped"])
+        if failed == len(results) and failed >= _MAX_FAILURES_BEFORE_FIRST_SUCCESS:
+            raise ClipsFailedError(
+                f"The first {failed} shots all failed, so the run was stopped "
+                f"before spending more. Reason given by the video service: {last_error}"
+            )
+
+    failed = sum(1 for r in results if r["degraded"] or r["dropped"])
+    if failed > _MAX_FAILED_FRACTION * len(results):
+        raise ClipsFailedError(
+            f"{failed} of {len(results)} shots could not be generated, which is "
+            f"too many to call a film. Last reason: {last_error}"
+        )
     return results
 
 
@@ -257,6 +286,8 @@ def _generate_with_retry(
             if out_path.exists() and out_path.stat().st_size > 0 and ff.probe_duration(out_path) > 0.1:
                 return out_path, None
             last_error = "provider returned an empty or unreadable clip"
+        except ProviderAccountError:
+            raise  # no balance / bad key: retrying or continuing cannot help
         except Exception as exc:  # noqa: BLE001 - captured and surfaced, not hidden
             last_error = _short_error(exc)
         if attempt < attempts - 1:
