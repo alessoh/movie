@@ -37,9 +37,14 @@ class AnthropicLLMProvider(LLMProvider):
             "system": system,
             "messages": [{"role": "user", "content": prompt}],
         }
-        with httpx.Client(timeout=120) as client:
+        # A whole draft in, a full bible out: allow well beyond the old 120 s.
+        with httpx.Client(timeout=600) as client:
             resp = client.post(_API_URL, headers=headers, json=body)
-            resp.raise_for_status()
+            if resp.status_code >= 400:
+                # Surface Anthropic's own explanation (low credit balance,
+                # unknown model, prompt too long, bad key...) instead of a
+                # bare status code.
+                raise RuntimeError(_error_message(resp, self.model, self.cfg.anthropic_api_key))
             data = resp.json()
         # Response: {"content": [{"type": "text", "text": "..."}], ...}
         parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
@@ -47,3 +52,17 @@ class AnthropicLLMProvider(LLMProvider):
         if not text:
             raise RuntimeError("Anthropic returned an empty completion")
         return text
+
+
+def _error_message(resp: httpx.Response, model: str, key: str = "") -> str:
+    detail = ""
+    try:
+        err = resp.json().get("error") or {}
+        detail = f"{err.get('type', '')}: {err.get('message', '')}".strip(": ")
+    except Exception:  # noqa: BLE001 - body was not JSON
+        detail = (resp.text or "")[:300]
+    which = f" using the key ending {key[-4:]}" if key else ""
+    return (
+        f"Anthropic API returned {resp.status_code} for model '{model}'{which}: "
+        f"{detail or 'no detail given'}"
+    )

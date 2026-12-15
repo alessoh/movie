@@ -50,9 +50,31 @@ async def lifespan(app: FastAPI):
         )
     mode = "MOCK" if settings.is_mock else "REAL"
     print(f"[novel-to-movie] starting in {mode} mode")
+    if not settings.is_mock:
+        from config import KEY_NOTICES, key_hint
+
+        print(
+            "[novel-to-movie] keys in use: "
+            f"LLM ({settings.llm_provider}) {key_hint(_llm_key())}, "
+            f"fal {key_hint(settings.aggregator_api_key)}, "
+            + (f"Google video {key_hint(settings.google_api_key)}, "
+               if settings.video_provider == "google" else "")
+            + 
+            f"ElevenLabs {key_hint(settings.elevenlabs_api_key)}"
+        )
+        for note in KEY_NOTICES:
+            print(f"[novel-to-movie] {note}")
     _purge_orphaned_storage()
     _start_cleanup_thread()
     yield
+
+
+def _llm_key() -> str:
+    return {
+        "anthropic": settings.anthropic_api_key,
+        "gemini": settings.gemini_api_key,
+        "openai": settings.openai_api_key,
+    }.get(settings.llm_provider, "")
 
 
 app = FastAPI(title="novel-to-movie", lifespan=lifespan)
@@ -72,6 +94,8 @@ class StartOptions(BaseModel):
     shot_count: int | None = None
     shot_length_seconds: int | None = None
     music_volume: float | None = None
+    ending_mode: str | None = None  # "teaser" or "auto"
+    source_mode: str | None = None  # "auto", "novel" or "screenplay"
 
 ALLOWED_SUFFIXES = {".txt", ".md", ".pdf", ".docx", ".doc"}
 MAX_UPLOAD_BYTES = settings.max_upload_mb * 1024 * 1024
@@ -132,6 +156,8 @@ async def get_config() -> JSONResponse:
             "shot_count": settings.shot_count,
             "shot_length_seconds": settings.shot_length_seconds,
             "music_volume": settings.music_volume,
+            "ending_mode": settings.ending_mode,
+            "source_mode": settings.source_mode,
         }
     )
 

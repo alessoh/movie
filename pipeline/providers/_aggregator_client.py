@@ -24,6 +24,8 @@ import httpx
 
 from config import settings
 
+from .base import ProviderAccountError
+
 _POLL_INTERVAL = 3.0
 _POLL_TIMEOUT = 600.0  # 10 minutes hard ceiling per generation
 
@@ -33,6 +35,24 @@ def _auth_headers() -> Dict[str, str]:
         return {"Authorization": f"Bearer {settings.aggregator_api_key}"}
     # fal.ai
     return {"Authorization": f"Key {settings.aggregator_api_key}"}
+
+
+def _raise_for_status(resp: httpx.Response) -> None:
+    """Like ``resp.raise_for_status()``, but an account-level refusal (no
+    balance, locked account, bad key) becomes a ``ProviderAccountError`` that
+    carries the provider's own explanation and stops the whole job."""
+    if resp.status_code in (401, 402, 403):
+        detail = ""
+        try:
+            body = resp.json()
+            detail = str(body.get("detail") or body.get("error") or body)
+        except Exception:  # noqa: BLE001 - body was not JSON
+            detail = (resp.text or "")[:300]
+        name = "Replicate" if settings.aggregator == "replicate" else "fal.ai"
+        raise ProviderAccountError(
+            f"{name} refused the request (HTTP {resp.status_code}): {detail[:300]}"
+        )
+    resp.raise_for_status()
 
 
 def submit_and_wait(model_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -55,7 +75,7 @@ def _fal_submit_and_wait(model_id: str, payload: Dict[str, Any]) -> Dict[str, An
     headers = _auth_headers()
     with httpx.Client(timeout=60) as client:
         resp = client.post(submit_url, headers=headers, json=payload)
-        resp.raise_for_status()
+        _raise_for_status(resp)
         job = resp.json()
 
         status_url = job.get("status_url")
@@ -89,7 +109,7 @@ def _replicate_submit_and_wait(model_id: str, payload: Dict[str, Any]) -> Dict[s
     url = f"https://api.replicate.com/v1/models/{model_id}/predictions"
     with httpx.Client(timeout=60) as client:
         resp = client.post(url, headers=headers, json={"input": payload})
-        resp.raise_for_status()
+        _raise_for_status(resp)
         pred = resp.json()
         get_url = pred.get("urls", {}).get("get")
         deadline = time.monotonic() + _POLL_TIMEOUT
@@ -160,3 +180,24 @@ def download(url: str, out_path: Path) -> Path:
     if out_path.stat().st_size == 0:
         raise RuntimeError(f"downloaded empty file from {url}")
     return out_path
+
+
+def image_reference(path: Path) -> str:
+    """Return a value usable for an image-URL input field.
+
+    The image is inlined as a base64 ``data:`` URI (what the official
+    ``fal_client.encode_file`` produces), which avoids any dependency on a
+    separate file-upload endpoint.
+
+    OPERATOR VERIFY: the fal pages for Kling O3 reference-to-video and Nano
+    Banana Pro edit document these fields only as URLs and do not state whether
+    data URIs are accepted.  If a model rejects them, upload the file to hosted
+    storage (for example with the official ``fal-client`` SDK) and return that
+    https URL here instead; nothing else needs to change.
+    """
+    import base64
+    import mimetypes
+
+    mime = mimetypes.guess_type(str(path))[0] or "image/png"
+    b64 = base64.b64encode(Path(path).read_bytes()).decode()
+    return f"data:{mime};base64,{b64}"

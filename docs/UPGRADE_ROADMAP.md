@@ -8,6 +8,27 @@ settings, `log.txt`). It leads with durable *techniques* and treats specific *mo
 as replaceable — the AI-video market is moving faster than its own documentation, so every
 model/price below should be re-confirmed on the provider's live page at build time.
 
+> **Status, December 2026.** Implemented: story bible with chapter-by-chapter
+> reading (§B1), beat sheet with a screen-time budget (§B2), bible-driven clip
+> prompts (§B4), character sheets and a locked reference library (§A1, §A3),
+> multi-reference video (§A2), scene grouping, intra-scene frame chaining as the
+> single-image fallback, camera-language fields, variable pacing, and
+> cut-versus-dissolve transitions (§C). Also new and not in this document:
+> draft-status detection with a teaser ending for unfinished drafts, and a
+> `dialogue` field on shots that carries real lines for the lip-sync stage.
+> First live run, 13 December 2026: characters and the main set held across
+> shots, but the film looked sterile, crowded and presentational, and ran 47 s
+> for a 30 s request. Fixed on 15 December: cinematic house style, staging and
+> framing rules, exact running time, stop-on-failure, kept run records, and a
+> second video service (Google Gemini Omni Flash, not yet run live).
+> Screenplay mode added 15 December (not in this document's original plan):
+> exact script parsing, a cut that keeps selected exchanges word for word,
+> per-character ElevenLabs voices, and dialogue staged away from lips. This
+> delivers the character-voice part of §D without lip sync.
+> Still open: continuity-critic pass (§B3), color-match pass (§C), ambient
+> audio and character voices (§D), storyboard approval (§E), per-shot model
+> routing (§F), production hardening (§G).
+
 ---
 
 ## 1. Where the project stands

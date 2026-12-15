@@ -50,6 +50,26 @@ def test_pipeline_mock_produces_mp4():
     duration = ff.probe_duration(movie)
     assert duration > 1.0, f"movie has implausible duration: {duration}s"
 
+    # The planning artifacts and the locked reference library were written.
+    import json
+
+    bible = json.loads((work_dir / "bible.json").read_text())
+    beats = json.loads((work_dir / "beats.json").read_text())
+    shot_list = json.loads((work_dir / "shot_list.json").read_text())
+    refs = json.loads((work_dir / "anchors" / "refs.json").read_text())
+    assert bible["draft_status"]["is_complete"] is False
+    assert beats["ending"] == "teaser"
+    assert len(shot_list["shots"]) == 15
+    assert set(refs["characters"]) == {"c1", "c2"} and set(refs["sheets"]) == {"c1", "c2"}
+    assert set(refs["locations"]) == {"loc1", "loc2"}
+
+    # Running time: the shots' total minus ONE dissolve between the two scenes.
+    planned = sum(sh["duration_seconds"] for sh in shot_list["shots"])
+    assert abs(duration - (planned - 0.5)) < 1.0, (duration, planned)
+
+    log = (work_dir / "log.txt").read_text()
+    assert "Ending: teaser" in log and "Reference library locked" in log
+
     print(f"\nOK: produced {movie} ({movie.stat().st_size} bytes, {duration:.1f}s)")
 
     # Cleanup.

@@ -115,3 +115,15 @@ def normalize_clip(in_path: Path, duration: float, out_path: Path) -> Path:
         ]
     )
     return out_path
+
+
+def extract_last_frame(clip_path: Path, out_path: Path) -> Path:
+    """Write the final frame of ``clip_path`` as an image (for frame chaining)."""
+    # Seek to the last half second and keep overwriting one image, so the file
+    # left on disk is the true last decoded frame.
+    run_ffmpeg(
+        ["-sseof", "-0.5", "-i", str(clip_path), "-update", "1", "-q:v", "2", str(out_path)]
+    )
+    if not out_path.exists() or out_path.stat().st_size == 0:
+        raise RuntimeError(f"could not extract a last frame from {clip_path}")
+    return out_path

@@ -22,8 +22,9 @@ _DB_PATH = BASE_DIR / "storage" / "state.db"
 # Ordered phases used for both progress percentage and human messages.
 PHASES = [
     ("queued", "Waiting to start"),
-    ("reading", "Reading your novel"),
-    ("shaping", "Shaping a two-minute story"),
+    ("reading", "Reading your file"),
+    ("studying", "Studying your characters and places"),
+    ("shaping", "Shaping the story"),
     ("planning", "Planning the shots"),
     ("designing", "Designing your characters"),
     ("filming", "Filming the shots"),
