@@ -18,6 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from config import RUN_HISTORY_DIR, settings
+from pipeline import screenplay as screenplay_format
 from pipeline.providers import get_providers
 from pipeline.providers.base import ProviderAccountError
 from pipeline.steps.step07_clips import ClipsFailedError
@@ -26,10 +27,12 @@ from pipeline.steps import (
     step03_extract,
     step04_condense,
     step04a_bible,
+    step04s_screenplay,
     step05_shotlist,
     step06_anchors,
     step07_clips,
     step08_narration,
+    step08s_dialogue,
     step09_music,
     step10_assemble,
 )
@@ -72,7 +75,7 @@ def _keep_run_record(work_dir: Path, cfg) -> None:
     try:
         dest = RUN_HISTORY_DIR / time.strftime("%Y%m%d-%H%M%S")
         dest.mkdir(parents=True, exist_ok=True)
-        for name in ("log.txt", "bible.json", "beats.json", "shot_list.json"):
+        for name in ("log.txt", "bible.json", "beats.json", "shot_list.json", "voices.json"):
             src = work_dir / name
             if src.exists():
                 shutil.copy2(src, dest / name)
@@ -127,6 +130,10 @@ def _job_settings(options: dict):
         # duration so the film totals exactly this, whatever the shot count.
         overrides["film_seconds"] = target_duration
 
+    source_mode = (_str("source_mode", 20) or "").lower()
+    if source_mode in ("auto", "novel", "screenplay"):
+        overrides["source_mode"] = source_mode
+
     ending_mode = (_str("ending_mode", 20) or "").lower()
     if ending_mode in ("teaser", "auto"):
         overrides["ending_mode"] = ending_mode
@@ -152,12 +159,129 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
     _log_chosen_settings(token, cfg)
 
     # --- Step 3: text extraction -----------------------------------------
-    store.set_phase(token, "reading", "Reading your novel", progress=5)
+    store.set_phase(token, "reading", "Reading your file", progress=5)
     try:
         story_text = step03_extract.extract_text(upload_path)
     except Exception as exc:
         raise _TerminalError(f"Could not read the uploaded file: {exc}")
 
+    # --- Novel or screenplay? ---------------------------------------------
+    mode = cfg.source_mode
+    if mode not in ("novel", "screenplay"):
+        mode = "screenplay" if screenplay_format.looks_like_screenplay(story_text) else "novel"
+    is_screenplay = mode == "screenplay"
+    store.add_message(
+        token,
+        "Source read as a screenplay: scenes are filmed in order and characters "
+        "speak their own lines." if is_screenplay else
+        "Source read as a novel: the story is condensed and told by a narrator.",
+    )
+
+    if is_screenplay:
+        shot_list = _plan_screenplay(token, story_text, work_dir, providers, cfg)
+    else:
+        shot_list = _plan_novel(token, story_text, work_dir, providers, cfg)
+
+    # --- Step 6: reference library ---------------------------------------
+    store.set_phase(token, "designing", "Designing your characters", progress=30)
+    anchors = step06_anchors.build_anchors(
+        providers.image, shot_list, work_dir,
+        progress=lambda m: store.add_message(token, m),
+        cfg=cfg,
+    )
+
+    # --- Step 8s: character voices (screenplay films, BEFORE filming) -----
+    # Each exchange is recorded first because its length sets its shot's length.
+    dialogue_tracks: dict = {}
+    if is_screenplay:
+        store.set_phase(token, "narrating", "Casting and recording the voices", progress=34)
+        cast = step08s_dialogue.cast_voices(
+            providers.tts, providers.llm, shot_list, cfg,
+            log=lambda m: store.add_message(token, m),
+        )
+        _save_json(work_dir / "voices.json", cast)
+        dialogue_tracks = step08s_dialogue.record_dialogue(
+            providers.tts, shot_list, cast, work_dir,
+            progress=lambda cur, total, msg: store.add_message(
+                token, msg, progress=34 + int((cur / max(1, total)) * 6)),
+            cfg=cfg,
+        )
+        _save_json(work_dir / "shot_list.json", shot_list)  # durations now final
+        planned = sum(sh["duration_seconds"] for sh in shot_list["shots"])
+        store.add_message(token, f"Voices recorded; the film will run about {planned} seconds.")
+
+    # --- Step 7: clips (the real-video core) -----------------------------
+    store.set_phase(token, "filming", "Filming the shots", progress=40)
+    if getattr(providers.video, "supports_references", False):
+        store.add_message(token, "Conditioning every shot on the locked reference library.")
+    else:
+        store.add_message(
+            token,
+            "Video model takes one image per shot; chaining frames within scenes instead.",
+        )
+
+    def clip_progress(cur: int, total: int, msg: str) -> None:
+        # Spread the filming phase across the 40..78 progress band.
+        pct = 40 + int((cur / max(1, total)) * 38)
+        store.add_message(token, msg, progress=pct)
+
+    clip_results = step07_clips.generate_clips(
+        providers.video, shot_list, anchors, work_dir, progress=clip_progress, cfg=cfg
+    )
+    degraded = sum(1 for r in clip_results if r.get("degraded"))
+    dropped = sum(1 for r in clip_results if r.get("dropped"))
+    if degraded:
+        store.add_message(token, f"{degraded} shot(s) degraded to a held still.")
+    if dropped:
+        store.add_message(token, f"{dropped} shot(s) dropped after repeated failure.")
+
+    # --- Step 8: narration -----------------------------------------------
+    if not is_screenplay:
+        store.set_phase(token, "narrating", "Recording the narration", progress=78)
+
+    def narr_progress(cur: int, total: int, msg: str) -> None:
+        pct = 78 + int((cur / max(1, total)) * 8)
+        store.add_message(token, msg, progress=pct)
+
+    if is_screenplay:
+        # The recorded exchanges take the place of narration in the mix.
+        for r in clip_results:
+            r["narration_audio"] = dialogue_tracks.get(r["index"])
+    else:
+        step08_narration.generate_narration(
+            providers.tts, clip_results, work_dir, progress=narr_progress, cfg=cfg
+        )
+
+    # --- Step 9: music ---------------------------------------------------
+    store.set_phase(token, "scoring", "Scoring the music", progress=86)
+    total_duration = sum(
+        float(r["shot"]["duration_seconds"])
+        for r in clip_results
+        if not r.get("dropped")
+    )
+    music_path = step09_music.generate_music(
+        providers.music, shot_list, total_duration, work_dir,
+        log=lambda m: store.add_message(token, m),
+        cfg=cfg,
+    )
+    if music_path is None:
+        store.add_message(token, "Music generation failed; the film will play without a score.")
+
+    # --- Step 10: assembly -----------------------------------------------
+    store.set_phase(token, "final_cut", "Final cut", progress=92)
+    out_path = work_dir / "movie.mp4"
+    try:
+        step10_assemble.assemble(
+            clip_results, music_path, work_dir, out_path, music_gain=cfg.music_volume
+        )
+    except Exception as exc:
+        raise _TerminalError(f"Final assembly failed: {exc}")
+
+    store.finish(token, str(out_path))
+
+
+def _plan_novel(token: str, story_text: str, work_dir: Path, providers, cfg) -> dict:
+    """Steps 4a, 4 and 5: story bible, beat sheet, narrated shot list."""
     # --- Step 4a: story bible (the film's memory) -------------------------
     store.set_phase(token, "studying", "Studying your characters and places", progress=9)
     try:
@@ -204,77 +328,51 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
         f"Planned {len(shot_list['shots'])} shots in {scenes} scene(s): "
         f"\"{shot_list.get('title','')}\"",
     )
+    return shot_list
 
-    # --- Step 6: reference library ---------------------------------------
-    store.set_phase(token, "designing", "Designing your characters", progress=30)
-    anchors = step06_anchors.build_anchors(
-        providers.image, shot_list, work_dir,
-        progress=lambda m: store.add_message(token, m),
-        cfg=cfg,
+
+def _plan_screenplay(token: str, story_text: str, work_dir: Path, providers, cfg) -> dict:
+    """Step 4s: parse the script exactly, design the cast and sets, and cut a
+    shot list that keeps selected exchanges word for word."""
+    store.set_phase(token, "studying", "Reading the screenplay", progress=9)
+    script = screenplay_format.parse_screenplay(story_text)
+    _save_json(work_dir / "screenplay.json", script)
+    lines = len(screenplay_format.all_lines(script))
+    if not lines:
+        raise _TerminalError(
+            "No dialogue could be found in this file. If it is prose, choose "
+            "Novel as the source type."
+        )
+    store.add_message(
+        token,
+        f"Screenplay: {len(script['scenes'])} scenes, {lines} lines of dialogue "
+        f"({script['dialogue_words']} words), {len(script['cues'])} speaking characters.",
     )
-
-    # --- Step 7: clips (the real-video core) -----------------------------
-    store.set_phase(token, "filming", "Filming the shots", progress=40)
-    if getattr(providers.video, "supports_references", False):
-        store.add_message(token, "Conditioning every shot on the locked reference library.")
-    else:
+    full = round(script["dialogue_words"] / step04s_screenplay.WORDS_PER_SECOND)
+    if full > cfg.planned_seconds:
         store.add_message(
             token,
-            "Video model takes one image per shot; chaining frames within scenes instead.",
+            f"Speaking every line would take about {full} seconds; this "
+            f"{cfg.planned_seconds}-second film keeps selected exchanges.",
         )
 
-    def clip_progress(cur: int, total: int, msg: str) -> None:
-        # Spread the filming phase across the 40..78 progress band.
-        pct = 40 + int((cur / max(1, total)) * 38)
-        store.add_message(token, msg, progress=pct)
-
-    clip_results = step07_clips.generate_clips(
-        providers.video, shot_list, anchors, work_dir, progress=clip_progress, cfg=cfg
-    )
-    degraded = sum(1 for r in clip_results if r.get("degraded"))
-    dropped = sum(1 for r in clip_results if r.get("dropped"))
-    if degraded:
-        store.add_message(token, f"{degraded} shot(s) degraded to a held still.")
-    if dropped:
-        store.add_message(token, f"{dropped} shot(s) dropped after repeated failure.")
-
-    # --- Step 8: narration -----------------------------------------------
-    store.set_phase(token, "narrating", "Recording the narration", progress=78)
-
-    def narr_progress(cur: int, total: int, msg: str) -> None:
-        pct = 78 + int((cur / max(1, total)) * 8)
-        store.add_message(token, msg, progress=pct)
-
-    step08_narration.generate_narration(
-        providers.tts, clip_results, work_dir, progress=narr_progress, cfg=cfg
-    )
-
-    # --- Step 9: music ---------------------------------------------------
-    store.set_phase(token, "scoring", "Scoring the music", progress=86)
-    total_duration = sum(
-        float(r["shot"]["duration_seconds"])
-        for r in clip_results
-        if not r.get("dropped")
-    )
-    music_path = step09_music.generate_music(
-        providers.music, shot_list, total_duration, work_dir,
-        log=lambda m: store.add_message(token, m),
-        cfg=cfg,
-    )
-    if music_path is None:
-        store.add_message(token, "Music generation failed; the film will play without a score.")
-
-    # --- Step 10: assembly -----------------------------------------------
-    store.set_phase(token, "final_cut", "Final cut", progress=92)
-    out_path = work_dir / "movie.mp4"
+    store.set_phase(token, "planning", "Cutting the film", progress=15)
     try:
-        step10_assemble.assemble(
-            clip_results, music_path, work_dir, out_path, music_gain=cfg.music_volume
+        bible, shot_list = step04s_screenplay.build_screenplay_plan(
+            providers.llm, script, cfg, log=lambda m: store.add_message(token, m)
         )
     except Exception as exc:
-        raise _TerminalError(f"Final assembly failed: {exc}")
-
-    store.finish(token, str(out_path))
+        # Stop before any paid media work.
+        raise _TerminalError(f"Could not plan the film from the screenplay: {exc}")
+    _save_json(work_dir / "bible.json", bible)
+    _save_json(work_dir / "shot_list.json", shot_list)
+    scenes = len({sh["scene"] for sh in shot_list["shots"]})
+    store.add_message(
+        token,
+        f"Planned {len(shot_list['shots'])} shots in {scenes} scene(s): "
+        f"\"{shot_list.get('title','')}\"",
+    )
+    return shot_list
 
 
 def _log_chosen_settings(token: str, cfg) -> None:

@@ -99,12 +99,20 @@ class VideoProvider(abc.ABC):
 
 
 class TTSProvider(abc.ABC):
-    """Text-to-speech for the single narrator voice."""
+    """Text-to-speech: the narrator in a novel film, the cast in a screenplay
+    film."""
 
     @abc.abstractmethod
-    def synthesize(self, text: str, out_path: Path) -> Path:
-        """Synthesize ``text`` to an audio file at ``out_path``."""
+    def synthesize(self, text: str, out_path: Path, voice_id: Optional[str] = None) -> Path:
+        """Synthesize ``text`` to an audio file at ``out_path``.  ``voice_id``
+        selects a voice; ``None`` means the configured narrator voice."""
         raise NotImplementedError
+
+    def list_voices(self) -> List[dict]:
+        """Voices available for casting, each ``{"voice_id", "name", "gender",
+        "age", "accent", "description"}``.  Empty when the provider cannot
+        list them (every character then shares the default voice)."""
+        return []
 
 
 class MusicProvider(abc.ABC):

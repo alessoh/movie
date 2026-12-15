@@ -18,6 +18,7 @@ from config import settings
 from .base import TTSProvider
 
 _BASE = "https://api.elevenlabs.io/v1/text-to-speech"
+_VOICES_URL = "https://api.elevenlabs.io/v2/voices"
 
 
 class ElevenLabsTTSProvider(TTSProvider):
@@ -27,8 +28,8 @@ class ElevenLabsTTSProvider(TTSProvider):
             raise RuntimeError("ELEVENLABS_API_KEY is not set")
         self.voice_id = self.cfg.tts_voice_id
 
-    def synthesize(self, text: str, out_path: Path) -> Path:
-        url = f"{_BASE}/{self.voice_id}"
+    def synthesize(self, text: str, out_path: Path, voice_id=None) -> Path:
+        url = f"{_BASE}/{voice_id or self.voice_id}"
         headers = {
             "xi-api-key": self.cfg.elevenlabs_api_key,
             "content-type": "application/json",
@@ -47,3 +48,36 @@ class ElevenLabsTTSProvider(TTSProvider):
             raise RuntimeError("ElevenLabs returned empty audio")
         out_path.write_bytes(data)
         return out_path
+
+    def list_voices(self) -> list:
+        """The account's voices (GET /v2/voices, paged), for casting.
+
+        Field names follow ElevenLabs' API reference as of December 2026:
+        ``voices[]`` with ``voice_id``, ``name``, ``description``, ``labels``;
+        paging with ``has_more`` / ``next_page_token``.
+        """
+        headers = {"xi-api-key": self.cfg.elevenlabs_api_key}
+        params: dict = {"page_size": 100}
+        voices: list = []
+        with httpx.Client(timeout=60) as client:
+            for _ in range(5):
+                resp = client.get(_VOICES_URL, headers=headers, params=params)
+                resp.raise_for_status()
+                data = resp.json()
+                for v in data.get("voices", []):
+                    labels = v.get("labels") or {}
+                    voices.append(
+                        {
+                            "voice_id": v.get("voice_id"),
+                            "name": v.get("name"),
+                            "gender": labels.get("gender"),
+                            "age": labels.get("age"),
+                            "accent": labels.get("accent"),
+                            "description": v.get("description") or labels.get("descriptive")
+                            or labels.get("description"),
+                        }
+                    )
+                if not data.get("has_more") or not data.get("next_page_token"):
+                    break
+                params = {"page_size": 100, "next_page_token": data["next_page_token"]}
+        return voices

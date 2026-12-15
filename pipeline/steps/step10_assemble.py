@@ -28,6 +28,8 @@ from pipeline.ffmpeg_utils import X264_PRESET
 
 CROSSFADE = 0.5  # seconds at each shot boundary
 NARRATION_GAIN = 1.6
+# Longest freeze of a clip's last frame to let a spoken line finish.
+MAX_HOLD_SECONDS = 4.0
 MUSIC_GAIN = 0.28
 
 
@@ -101,6 +103,15 @@ def _build_segment(clip: Path, narration: Optional[Path], shot: dict, out: Path)
         # the film keeps the running time the visitor asked for.
         dur = planned
 
+    # Never cut a spoken line short: if the voice track outlasts the clip,
+    # hold the clip's last frame until the line is finished.
+    hold = 0.0
+    if narration is not None and Path(narration).exists():
+        spoken = ff.probe_duration(Path(narration))
+        if spoken > dur + 0.05:
+            hold = min(MAX_HOLD_SECONDS, spoken - dur + 0.2)
+            dur += hold
+
     # A clip's own generated sound is mixed in only when the operator asks.
     clip_volume = float(settings.clip_audio_volume or 0)
     clip_has_audio = clip_volume > 0 and ff.has_audio(clip)
@@ -118,7 +129,9 @@ def _build_segment(clip: Path, narration: Optional[Path], shot: dict, out: Path)
 
     vfilter = (
         f"[0:v]scale={ff.WIDTH}:{ff.HEIGHT}:force_original_aspect_ratio=decrease,"
-        f"pad={ff.WIDTH}:{ff.HEIGHT}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={ff.FPS},format=yuv420p[v]"
+        f"pad={ff.WIDTH}:{ff.HEIGHT}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={ff.FPS},format=yuv420p"
+        + (f",tpad=stop_mode=clone:stop_duration={hold:.2f}" if hold else "")
+        + "[v]"
     )
 
     # Build the audio mix: silence bed + clip audio (if any) + narration (boosted).
@@ -126,7 +139,9 @@ def _build_segment(clip: Path, narration: Optional[Path], shot: dict, out: Path)
     pre_filters = []
     if clip_has_audio:
         pre_filters.append(f"[0:a]volume={clip_volume}[clipa]")
-        amix_labels.insert(0, "[clipa]")
+        # Appended, not first: the silent bed must lead so the mix lasts the
+        # whole segment even when the clip's own audio is shorter.
+        amix_labels.append("[clipa]")
     if narr_idx is not None:
         pre_filters.append(f"[{narr_idx}:a]volume={NARRATION_GAIN},apad[narr]")
         amix_labels.append("[narr]")

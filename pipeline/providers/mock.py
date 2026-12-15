@@ -38,6 +38,12 @@ class MockLLMProvider(LLMProvider):
         # which is embedded in the prompts; a novel that merely contains the
         # word "shot" must not flip this into a shot-list reply.
         sys_l = system.lower()
+        if "production designer reading a screenplay" in sys_l:
+            return json.dumps(self._screenplay_design(prompt))
+        if "film editor cutting a screenplay" in sys_l:
+            return json.dumps(self._screenplay_cut(prompt))
+        if "casting director" in sys_l:
+            return json.dumps({"cast": {}})  # exercise the deterministic cast
         if "chapter notes" in sys_l:
             return json.dumps(self._notes())
         if "story bible" in sys_l:
@@ -48,6 +54,54 @@ class MockLLMProvider(LLMProvider):
         asked = re.search(r"exactly (\d+) beats", prompt)
         self._count = int(asked.group(1)) if asked else 15
         return json.dumps(self._beats(self._count))
+
+    @staticmethod
+    def _screenplay_design(prompt: str) -> dict:
+        cues = re.findall(r"^- (.+?) \(\d+ words\)$", prompt, re.M)
+        places = re.findall(r"^PLACE: (.+)$", prompt, re.M)
+        return {
+            "title": "The Mock Script",
+            "logline": "A crew reaches a new world.",
+            "characters": [
+                {"cue": c, "name": c.title(), "gender": "female" if i == 1 else "male",
+                 "age": "30s", "appearance": f"mock look {i}", "wardrobe": "navy uniform",
+                 "appearance_inferred": True, "voice": "steady"}
+                for i, c in enumerate(cues)
+            ],
+            "locations": [
+                {"place": pl, "name": pl.title(), "description": f"mock set for {pl.lower()}",
+                 "lighting": "low key", "palette": "teal"}
+                for pl in places
+            ],
+        }
+
+    @staticmethod
+    def _screenplay_cut(prompt: str) -> dict:
+        """One opening shot per scene, then one dialogue shot holding the
+        scene's first exchange (up to two lines)."""
+        script = prompt[prompt.index("Screenplay (line ids in brackets):"):]
+        shots = []
+        for block in re.split(r"\n(?=SCENE \d+: )", script):
+            head = re.match(r"SCENE (\d+): (.+)", block)
+            if not head:
+                continue
+            number = int(head.group(1))
+            lines = re.findall(r"^\[(d\d+)\] (.+?): ", block, re.M)
+            shots.append({
+                "scene": number, "lines": [], "on_screen": [], "shot_type": "establishing",
+                "shot_size": "wide", "visual_prompt": f"Mock opening of scene {number}.", "seconds": 4,
+            })
+            if lines:
+                pair = lines[:2]
+                speakers = [cue for _, cue in pair]
+                others = [cue for _, cue in lines if cue not in speakers]
+                shots.append({
+                    "scene": number, "lines": [lid for lid, _ in pair],
+                    "on_screen": list(dict.fromkeys(speakers + others[:1])),
+                    "coverage": "listener", "shot_type": "character", "shot_size": "close_up",
+                    "visual_prompt": f"Mock exchange in scene {number}.",
+                })
+        return {"style_prompt": "mock cinematic style", "shots": shots}
 
     @staticmethod
     def _notes() -> dict:
@@ -214,15 +268,22 @@ class MockVideoProvider(VideoProvider):
 class MockTTSProvider(TTSProvider):
     """Generates a short, quiet tone whose length scales with the text."""
 
-    def synthesize(self, text: str, out_path: Path) -> Path:
-        # ~0.06s per word, clamped to a sensible spoken-line range.
+    def list_voices(self) -> list:
+        return [
+            {"voice_id": "mock-m1", "name": "Mock Baritone", "gender": "male"},
+            {"voice_id": "mock-m2", "name": "Mock Tenor", "gender": "male"},
+            {"voice_id": "mock-f1", "name": "Mock Alto", "gender": "female"},
+        ]
+
+    def synthesize(self, text: str, out_path: Path, voice_id=None) -> Path:
+        # About 2.5 words a second, clamped to a sensible spoken-line range.
         words = max(1, len(text.split()))
-        duration = min(8.0, max(1.5, words * 0.4))
+        duration = min(13.0, max(1.5, words * 0.4))
         _run(
             [
                 "ffmpeg", "-y",
                 "-f", "lavfi",
-                "-i", f"sine=frequency=220:duration={duration:.2f}",
+                "-i", f"sine=frequency={220 + 40 * (sum(map(ord, voice_id or '')) % 5)}:duration={duration:.2f}",
                 "-af", "volume=0.15",
                 "-c:a", "libmp3lame",  # narration paths use .mp3 (matches ElevenLabs)
                 str(out_path),

@@ -71,13 +71,18 @@ def build_anchors(
     )
 
     # --- Characters: only those who actually appear in a shot ---------------
-    used_chars = {cid for sh in shots for cid in sh.get("character_ids", [])}
+    # A large cast (a screenplay may have a dozen speakers) gets portraits only
+    # for the people seen most; the rest are described in words in each prompt.
+    appearances: Dict[str, int] = {}
+    for sh in shots:
+        for cid in sh.get("character_ids", []):
+            appearances[cid] = appearances.get(cid, 0) + 1
+    listed = [c for c in shot_list.get("characters", []) if c.get("id") in appearances]
+    leads = sorted(listed, key=lambda c: -appearances[c["id"]])[: cfg.max_characters]
     char_map: Dict[str, Path] = {}
     sheet_map: Dict[str, Path] = {}
-    for c in shot_list.get("characters", [])[: cfg.max_characters]:
+    for c in leads:
         cid = c.get("id")
-        if not cid or cid not in used_chars:
-            continue
         name = c.get("name", cid)
         look = _character_look(c)
         say(f"Designing {name}")

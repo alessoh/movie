@@ -99,7 +99,13 @@ def generate_clips(
         )
         # A single-image model can only take one seed: prefer continuity.
         anchor = start_frame or still
-        prompt = build_clip_prompt(shot_list, shot, describe_looks=not multi_ref)
+        # With references, written looks are left out, except for characters
+        # who have no portrait (a large cast only gets portraits for its leads).
+        have_portrait = set((anchors.get("characters") or {}))  # type: ignore[arg-type]
+        prompt = build_clip_prompt(
+            shot_list, shot, describe_looks=not multi_ref,
+            always_describe={c for c in shot.get("character_ids", []) if c not in have_portrait},
+        )
         clip, error = _generate_with_retry(
             video, prompt, shot, anchor, out_path, references, cfg
         )
@@ -200,7 +206,9 @@ def references_for_shot(
     return refs
 
 
-def build_clip_prompt(shot_list: dict, shot: dict, describe_looks: bool = True) -> str:
+def build_clip_prompt(
+    shot_list: dict, shot: dict, describe_looks: bool = True, always_describe=None
+) -> str:
     """Compose the text prompt for one clip.
 
     Order matters to video models: camera language first, then the action,
@@ -232,6 +240,10 @@ def build_clip_prompt(shot_list: dict, shot: dict, describe_looks: bool = True) 
         if setting:
             parts.append(f"Setting: {setting}.")
 
+    note = (shot.get("staging_note") or "").strip()
+    if note:
+        parts.append(note)
+
     char_by_id = {c.get("id"): c for c in shot_list.get("characters", [])}
     people: List[str] = []
     for cid in shot.get("character_ids", []):
@@ -240,7 +252,7 @@ def build_clip_prompt(shot_list: dict, shot: dict, describe_looks: bool = True) 
             continue
         name = (c.get("name") or "").strip()
         look = (c.get("appearance_prompt") or "").strip()
-        if describe_looks and look:
+        if (describe_looks or cid in (always_describe or ())) and look:
             people.append(f"{name} ({look})" if name else look)
         elif name:
             people.append(name)
@@ -260,7 +272,16 @@ def staging_line(shot: dict) -> str:
     presentation: no audience address, no crowd of extras, no idle talking."""
     people = bool(shot.get("character_ids"))
     bits = ["Photoreal live-action film footage with natural, unposed movement."]
-    if people:
+    if shot.get("dialogue_lines"):
+        # A screenplay dialogue shot: the staging note above says who is heard
+        # and who is seen.  Voices are added later, so lips must not matter.
+        if people:
+            bits.append(
+                "Only the named characters are in frame: no crowd and no rows of "
+                "background extras. No one looks at the camera."
+            )
+        bits.append("No readable lip movement and no one speaking toward the lens.")
+    elif people:
         bits.append(
             "Only the named characters are in frame: no crowd and no rows of "
             "background extras."

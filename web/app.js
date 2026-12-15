@@ -52,6 +52,7 @@ if (musicVolSlider) {
       $("opt-voice").placeholder = cfg.tts_voice_id;
     }
     if ($("opt-ending") && cfg.ending_mode) $("opt-ending").value = cfg.ending_mode;
+    if ($("opt-source") && cfg.source_mode) $("opt-source").value = cfg.source_mode;
     if (durationSlider && cfg.target_duration_seconds) {
       durationSlider.value = cfg.target_duration_seconds;
       durationSlider.dispatchEvent(new Event("input"));
@@ -79,6 +80,7 @@ function collectOptions() {
   if (!Number.isNaN(count)) opts.shot_count = count;
   if (!Number.isNaN(length)) opts.shot_length_seconds = length;
   if ($("opt-ending")) opts.ending_mode = $("opt-ending").value;
+  if ($("opt-source")) opts.source_mode = $("opt-source").value;
   if (durationSlider) opts.target_duration_seconds = parseInt(durationSlider.value, 10);
   if (musicVolSlider) opts.music_volume = parseInt(musicVolSlider.value, 10) / 100;
   return opts;

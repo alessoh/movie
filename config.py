@@ -176,6 +176,17 @@ class Settings:
         )
     )
 
+    # Source
+    # How the upload is read:
+    #   auto       -> screenplay if it has scene headings and cued dialogue,
+    #                 otherwise novel
+    #   novel      -> summarized into beats and told by a narrator
+    #   screenplay -> filmed scene by scene; characters speak their own lines
+    source_mode: str = field(default_factory=lambda: _get("SOURCE_MODE", "auto").lower())
+    # Fixed voices for screenplay films: "GALLANT=<voice id>,NEUMANN=<voice id>".
+    # Characters not listed are cast automatically.
+    voice_map: str = field(default_factory=lambda: _get("VOICE_MAP"))
+
     # Adaptation
     # How the film ends:
     #   teaser -> always stop on the story's open question (right for a partial

@@ -1,9 +1,17 @@
 # novel-to-movie
 
-Upload a novel, or a **draft still in progress**, and get a short film made of
-generated video clips with **consistent characters**, a narrator and a music
-bed. Free to the visitor, no login. The operator funds and supplies all API
-keys, which live only on the server.
+Upload a novel, a **draft still in progress**, or a **screenplay**, and get a
+short film made of generated video clips with **consistent characters** and a
+music bed. Free to the visitor, no login. The operator funds and supplies all
+API keys, which live only on the server.
+
+There are two ways a source is filmed, chosen automatically or under
+**Advanced settings → Source type**:
+
+| Source type | How the story is told | Sound |
+|-------------|-----------------------|-------|
+| **Novel** | The draft is condensed into beats; nothing beyond the written pages is invented | One narrator |
+| **Screenplay** | Scenes are filmed in script order; selected exchanges are kept **word for word** | Each character speaks in their own voice; no narrator |
 
 Three design choices define it:
 
@@ -240,6 +248,52 @@ the camera. Three things now prevent that:
   are fitted to (30 seconds is six shots averaging five seconds). Clips that
   come back longer than planned are trimmed.
 
+### Screenplay mode
+
+A file is read as a screenplay when it has scene headings (`INT.` / `EXT.`) and
+cued dialogue; `SOURCE_MODE` or the **Source type** control can force either
+reading. In this mode steps 4a, 4, 5 and 8 are replaced:
+
+| Step | Stage | What happens |
+|------|-------|--------------|
+| 4s | Parse | Scenes, action and dialogue are read exactly, with no language model. Each line gets an id |
+| 4s | Design | LLM describes every speaking character and each location from the script's action lines |
+| 4s | Cut | LLM picks scenes and exchanges to fit the running time and frames each shot, naming dialogue **only by line id** |
+| 8s | Voices | Each character is cast to a voice; kept lines are recorded before filming, and each exchange's length sets its shot's length |
+
+Three properties follow from that design:
+
+- **The words are the writer's.** The spoken text is copied from the parsed
+  script by id, so the model can choose and omit lines but cannot reword one. A
+  cut that names an unknown line, repeats one, or goes out of order is rejected
+  before any money is spent.
+- **Lips are never the focus.** Voices are recorded separately and are not
+  lip-synced, so every dialogue shot is staged on the listener, over the
+  speaker's shoulder, across the room, or on hands and objects. The planner
+  enforces this: two speakers in one shot become a wide, and a speaker alone in
+  frame becomes an insert.
+- **A shorter film is a selection, not a summary.** At about 2.4 words a second
+  the log reports how long every line would take, and the cut keeps roughly 60%
+  of the chosen running time for speech.
+
+**Voices.** Casting uses the voices in your ElevenLabs account
+(`GET /v2/voices`), matched to each character's described voice by the language
+model, with a deterministic fallback by gender. Pin any character with
+`VOICE_MAP=GALLANT=<voice id>,NEUMANN=<voice id>`. If the account's voices
+cannot be listed, every character uses `TTS_VOICE_ID` and the log says so. The
+cast is saved as `voices.json`.
+
+**Portraits.** A script may have a dozen speakers. Reference portraits go to the
+`MAX_CHARACTERS` people seen most in the cut; the others are described in words
+in each prompt.
+
+**Plain-text exports.** Scripts exported without indentation run a speech
+straight into the next action line. The parser separates them (see
+`pipeline/screenplay.py`); scripts with a blank line after each speech need no
+such handling. `.txt` gives the most reliable result.
+
+Not built yet: lip-synced close-ups, subtitles, and ambient sound.
+
 ### Unfinished drafts and the ending
 
 `ENDING_MODE=teaser` (default) always ends on the story's open question.
@@ -270,7 +324,9 @@ All configuration lives in `.env` (copy from `.env.example`). Keys are read
 | `LLM_MODEL` / `IMAGE_MODEL` / `IMAGE_EDIT_MODEL` / `VIDEO_MODEL` / `MUSIC_MODEL` / `TTS_VOICE_ID` | Model identifiers (configurable, not hardcoded) |
 | `VIDEO_REFERENCE_MODE` / `VIDEO_MAX_REFERENCES` / `VIDEO_CHAIN_FRAMES` | How clips are conditioned on the reference library |
 | `VIDEO_MIN_SECONDS` / `VIDEO_MAX_SECONDS` | Clip-length bounds the video model accepts |
-| `ENDING_MODE` | `teaser` (default) or `auto` |
+| `SOURCE_MODE` | `auto` (default), `novel` or `screenplay` |
+| `VOICE_MAP` | Fixed voices for screenplay films: `CUE=<voice id>,CUE=<voice id>` |
+| `ENDING_MODE` | `teaser` (default) or `auto`; novels only |
 | `LLM_CONTEXT_CHARS` | Largest manuscript slice per LLM call; longer drafts are read in parts |
 | `MAX_CHARACTERS` / `MAX_LOCATIONS` | Size of the cast and location list |
 | `TARGET_DURATION_SECONDS` / `SHOT_COUNT` / `SHOT_LENGTH_SECONDS` | Movie shape (`SHOT_LENGTH_SECONDS` is the average; beats are budgeted individually) |
@@ -297,7 +353,8 @@ to tune one movie without touching `.env`:
   count to this length at the chosen seconds-per-shot.
 - **Number of shots** (6–20) and **seconds per shot** (4–10) — the movie shape.
   An explicit shot count overrides the length-based auto-fit.
-- **Ending** — teaser, or auto (full arc only if the draft is finished).
+- **Source type** — auto-detect, novel (narrated) or screenplay (characters speak).
+- **Ending** — teaser, or auto (full arc only if the draft is finished). Novels only.
 - **Visual style** — free-text direction woven into the style + every shot
   prompt (e.g. "moody noir, neon-lit, watercolor").
 - **Background music volume** (0–100%) — a slider for how loud the ducked score
@@ -333,6 +390,9 @@ Short of that, single failures degrade gracefully:
 - A **shot** that still fails → `hold_still` substitutes a held still from its
   anchor image (preserving narration alignment), or `drop_shot` removes the shot.
 - A **narration** line that fails → that shot plays with no narration.
+- A **dialogue line** that cannot be recorded → it is left out of its shot and logged.
+- A spoken line that **outlasts its clip** → the clip's last frame is held (up to
+  4 s) so the line is never cut off.
 - The **music** track that fails → the film plays with no score.
 - A **reference image** that fails → it is omitted and the shot uses the rest.
 - One unreadable **part of a long draft** → skipped with a log line.
@@ -370,11 +430,14 @@ novel-to-movie/
     state.py              In-memory session store (+ optional SQLite mirror)
     ffmpeg_utils.py       FFmpeg/FFprobe wrappers
     llm_json.py           Parse + validate + one-repair helper for JSON LLM passes
-    steps/                step03_extract, step04a_bible, step04_condense … step10_assemble
+    screenplay.py         Exact screenplay parser (scenes, action, dialogue by line id)
+    steps/                step03_extract, step04a_bible, step04_condense … step10_assemble;
+                          step04s_screenplay and step08s_dialogue for screenplay films
     providers/            base interfaces + anthropic / aggregator / elevenlabs / mock
   web/                    index.html, style.css, app.js (single light-mode page)
   storage/sessions/       per-session working folders (gitignored)
-  tests/                  sample_novel.txt, end-to-end mock test, adaptation, reference and film-quality unit tests
+  tests/                  sample_novel.txt, sample_screenplay.txt, end-to-end mock tests, and unit
+                          tests for adaptation, references, film quality and screenplay mode
   check_keys.py           One-command live test of the API keys
   run_history/            Logs and planning files of past runs (not in git)
 ```
@@ -400,6 +463,10 @@ confirm against current docs:
   yet run against the live service**. Run `python check_keys.py`, then one
   30-second film, before a long one.
 - `providers/music_aggregator.py` — the model's input schema.
+- `pipeline/steps/step04s_screenplay.py`, `step08s_dialogue.py` — screenplay
+  mode is covered by tests against mock providers and was checked against a
+  real 10-scene script for parsing, but it has **not been run live**. The voice
+  listing call follows ElevenLabs' API reference (December 2026).
 - `providers/tts_elevenlabs.py` — **replace `TTS_VOICE_ID`** with a real voice id
   and confirm the TTS `model_id`.
 
