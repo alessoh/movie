@@ -282,3 +282,40 @@ def test_video_provider_selection():
         assert "Unknown VIDEO_PROVIDER" in str(exc)
     else:
         raise AssertionError("unknown provider must raise")
+
+
+# --- music ------------------------------------------------------------------
+def test_music_prompt_never_carries_the_visual_style():
+    """A run on 15 December sent "film grain ... anamorphic lens" to the music
+    model and got a harsh, noisy score."""
+    from pipeline.steps.step09_music import build_music_prompt
+
+    shots = {"logline": "A young officer reaches a new world.",
+             "style_prompt": "low-key lighting, anamorphic lens, subtle film grain"}
+    p = build_music_prompt(shots)
+    for visual in ("grain", "lens", "lighting", "anamorphic"):
+        assert visual not in p, visual
+    assert "A young officer reaches a new world" in p
+    assert "no noise" in p and "no distortion" in p and "No vocals" in p
+
+    brief = build_music_prompt({**shots, "music_prompt": "Solo cello over slow low brass, uneasy."})
+    assert "Solo cello over slow low brass, uneasy" in brief and "soft strings" not in brief
+    assert "grain" not in brief and "no noise" in brief
+
+    _, _, planned = _plan(settings)
+    assert "music_prompt" in planned
+
+
+def test_music_is_trimmed_and_faded_for_looping(tmp_path):
+    from pipeline.steps import step09_music
+
+    raw = tmp_path / "raw.mp3"
+    # 2 s silence + 8 s tone + 3 s silence, like a generated track with dead air
+    ff.run_ffmpeg(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-f", "lavfi", "-i",
+                   "sine=frequency=330:duration=8", "-filter_complex",
+                   "[0:a]atrim=0:2[a];[1:a]aformat=channel_layouts=stereo[b];"
+                   "[0:a]atrim=0:3[c];[a][b][c]concat=n=3:v=0:a=1[o]",
+                   "-map", "[o]", "-c:a", "libmp3lame", str(raw)])
+    assert ff.probe_duration(raw) > 12.5
+    ready = step09_music._prepare_for_looping(raw, tmp_path)
+    assert ready != raw and abs(ff.probe_duration(ready) - 8) < 0.5

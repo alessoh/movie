@@ -394,6 +394,13 @@ Short of that, single failures degrade gracefully:
 - A spoken line that **outlasts its clip** → the clip's last frame is held (up to
   4 s) so the line is never cut off.
 - The **music** track that fails → the film plays with no score.
+
+**Music.** The score request is written in musical terms only: the planner
+supplies a composer's brief (`music_prompt`), and the film's visual style is
+never sent to the music model, because words such as "film grain" can come back
+as noise. Silence is trimmed from the ends of the track and short fades are
+added, so looping it under a longer film leaves no dead air.
+
 - A **reference image** that fails → it is omitted and the shot uses the rest.
 - One unreadable **part of a long draft** → skipped with a log line.
 - A **malformed LLM plan** (bible, beats or shot list) → one repair attempt; if it still fails, the job

@@ -74,6 +74,7 @@ Lines the characters actually say in the draft:
 Return ONLY this JSON shape:
 {{
   "style_prompt": "the film's look, written as a cinematographer's brief: lighting, lens, palette, texture, era",
+  "music_prompt": "the score in a composer's words: instruments, tempo, mood. No visual terms",
   "shots": [
     {{
       "index": 1,
@@ -264,6 +265,7 @@ def _normalize(data: dict, beats: dict, bible: dict, cfg=None) -> dict:
         "logline": beats.get("logline", ""),
         "ending": beats.get("ending", "teaser"),
         "style_prompt": style,
+        "music_prompt": str(data.get("music_prompt") or "").strip(),
         "characters": characters,
         "locations": locations,
         "shots": shots,

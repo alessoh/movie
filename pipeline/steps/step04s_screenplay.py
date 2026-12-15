@@ -223,6 +223,7 @@ Cast: {cast}
 Return ONLY this JSON shape:
 {{
   "style_prompt": "the film's look, written as a cinematographer's brief: lighting, lens, palette, texture",
+  "music_prompt": "the score in a composer's words: instruments, tempo, mood. No visual terms",
   "shots": [
     {{
       "scene": 2,
@@ -396,6 +397,7 @@ def _normalize_cut(data: dict, script: dict, bible: dict, cfg) -> dict:
         "logline": bible.get("synopsis", ""),
         "ending": "script",
         "style_prompt": style,
+        "music_prompt": str(data.get("music_prompt") or "").strip(),
         "characters": bible["characters"],
         "locations": bible["locations"],
         "shots": shots,
