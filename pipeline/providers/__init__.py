@@ -55,7 +55,16 @@ def get_providers(cfg=None) -> ProviderBundle:
 
     llm = _build_llm(cfg.llm_provider, cfg)
     image = AggregatorImageProvider(cfg)
-    video = AggregatorVideoProvider(cfg)
+    if cfg.video_provider == "google":
+        from .video_google import GoogleVideoProvider
+
+        video: VideoProvider = GoogleVideoProvider(cfg)
+    elif cfg.video_provider in ("aggregator", "fal", "replicate", ""):
+        video = AggregatorVideoProvider(cfg)
+    else:
+        raise RuntimeError(
+            f"Unknown VIDEO_PROVIDER '{cfg.video_provider}'. Supported: aggregator, google."
+        )
     tts = ElevenLabsTTSProvider(cfg)
     music = AggregatorMusicProvider(cfg)
     return ProviderBundle(llm=llm, image=image, video=video, tts=tts, music=music)

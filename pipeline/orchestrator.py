@@ -120,6 +120,12 @@ def _job_settings(options: dict):
     if target_duration is not None and shot_count is None:
         per_shot = shot_length or settings.shot_length_seconds
         shot_count = max(6, min(20, round(target_duration / max(1, per_shot))))
+        # A short film cannot hold more shots than fit at the minimum length.
+        shot_count = max(1, min(shot_count, target_duration // max(1, settings.video_min_seconds)))
+    if target_duration is not None:
+        # The chosen length is a promise: the planner fits every shot's
+        # duration so the film totals exactly this, whatever the shot count.
+        overrides["film_seconds"] = target_duration
 
     ending_mode = (_str("ending_mode", 20) or "").lower()
     if ending_mode in ("teaser", "auto"):
@@ -274,14 +280,16 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
 def _log_chosen_settings(token: str, cfg) -> None:
     """Record the effective per-job settings to the message log / log.txt."""
     bits = [
-        f"shots={cfg.shot_count}x{cfg.shot_length_seconds}s",
-        f"target~{cfg.shot_count * cfg.shot_length_seconds}s",
-        f"video={cfg.video_model}",
+        f"shots={cfg.shot_count}, planned length={cfg.planned_seconds}s",
+        "video=" + (
+            f"google:{cfg.google_video_model}" if cfg.video_provider == "google"
+            else cfg.video_model
+        ),
         f"ending={cfg.ending_mode}",
         f"music={cfg.music_model}@{int(cfg.music_volume * 100)}%",
     ]
-    if (cfg.style_guidance or "").strip():
-        bits.append(f"style=\"{cfg.style_guidance.strip()}\"")
+    if cfg.style_direction:
+        bits.append(f"style=\"{cfg.style_direction}\"")
     store.add_message(token, "Settings: " + ", ".join(bits))
 
 

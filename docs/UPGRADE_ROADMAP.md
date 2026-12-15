@@ -16,6 +16,11 @@ model/price below should be re-confirmed on the provider's live page at build ti
 > cut-versus-dissolve transitions (§C). Also new and not in this document:
 > draft-status detection with a teaser ending for unfinished drafts, and a
 > `dialogue` field on shots that carries real lines for the lip-sync stage.
+> First live run, 13 December 2026: characters and the main set held across
+> shots, but the film looked sterile, crowded and presentational, and ran 47 s
+> for a 30 s request. Fixed on 15 December: cinematic house style, staging and
+> framing rules, exact running time, stop-on-failure, kept run records, and a
+> second video service (Google Gemini Omni Flash, not yet run live).
 > Still open: continuity-critic pass (§B3), color-match pass (§C), ambient
 > audio and character voices (§D), storyboard approval (§E), per-shot model
 > routing (§F), production hardening (§G).

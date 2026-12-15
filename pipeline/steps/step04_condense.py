@@ -43,10 +43,10 @@ def resolve_ending(bible: dict, cfg=None) -> str:
 def condense(llm: LLMProvider, bible: dict, cfg=None) -> dict:
     cfg = cfg or settings
     count = cfg.shot_count
-    total = count * cfg.shot_length_seconds
+    total = cfg.planned_seconds
     ending = resolve_ending(bible, cfg)
     status = bible.get("draft_status") or {}
-    guidance = (cfg.style_guidance or "").strip()
+    guidance = cfg.style_direction
     guidance_line = f"- Keep this overall tone in mind: {guidance}\n" if guidance else ""
 
     if ending == "teaser":
@@ -83,7 +83,7 @@ Return ONLY this JSON shape:
   "logline": "one sentence that sells the film without spoiling beyond its last beat",
   "beats": [
     {{"index": 1, "moment": "one vivid sentence describing what we see",
-      "seconds": {cfg.shot_length_seconds}, "location_id": "loc1", "character_ids": ["c1"]}}
+      "seconds": {max(1, round(total / count))}, "location_id": "loc1", "character_ids": ["c1"]}}
   ]
 }}
 
@@ -125,7 +125,7 @@ def normalize_beats(data: dict, bible: dict, cfg=None, ending: str = "teaser") -
         )
     # The running time the visitor asked for is the contract, even if the
     # model returned a few more or fewer beats than requested.
-    fit_durations(beats, cfg.shot_count * cfg.shot_length_seconds, cfg, key="seconds")
+    fit_durations(beats, cfg.planned_seconds, cfg, key="seconds")
     return {
         "title": str(data.get("title") or bible.get("title") or "Untitled").strip(),
         "logline": str(data.get("logline") or "").strip(),

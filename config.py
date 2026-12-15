@@ -16,7 +16,7 @@ BASE_DIR = Path(__file__).resolve().parent
 
 _KEY_NAMES = (
     "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY",
-    "AGGREGATOR_API_KEY", "ELEVENLABS_API_KEY",
+    "AGGREGATOR_API_KEY", "ELEVENLABS_API_KEY", "GOOGLE_API_KEY",
 )
 # Keys that were already set in the operating system before .env was read.
 # Kept so `check_keys.py` can test them and report a mismatch.
@@ -130,7 +130,8 @@ class Settings:
         default_factory=lambda: _get("VIDEO_CHAIN_FRAMES", "auto")
     )
     # Clip length bounds the video model accepts (Kling O3: 3-15 s).
-    video_min_seconds: int = field(default_factory=lambda: _get_int("VIDEO_MIN_SECONDS", 3))
+    # (4, not the model's 3: a 3 s shot loses a sixth of itself to a dissolve.)
+    video_min_seconds: int = field(default_factory=lambda: _get_int("VIDEO_MIN_SECONDS", 4))
     video_max_seconds: int = field(default_factory=lambda: _get_int("VIDEO_MAX_SECONDS", 15))
     music_model: str = field(default_factory=lambda: _get("MUSIC_MODEL", "fal-ai/stable-audio"))
     # Many music models cap clip length (Stable Audio ~47s). We request at most
@@ -142,6 +143,38 @@ class Settings:
     tts_voice_id: str = field(default_factory=lambda: _get("TTS_VOICE_ID", "narrator-default"))
     # Per-job only (never from env): extra visual direction appended to prompts.
     style_guidance: str = ""
+
+    # Which service films the shots:
+    #   aggregator -> VIDEO_MODEL on fal.ai / Replicate (default)
+    #   google     -> GOOGLE_VIDEO_MODEL on the Gemini API
+    video_provider: str = field(default_factory=lambda: _get("VIDEO_PROVIDER", "aggregator").lower())
+    google_api_key: str = field(
+        default_factory=lambda: _get("GOOGLE_API_KEY") or _get("GEMINI_API_KEY")
+    )
+    google_video_model: str = field(
+        default_factory=lambda: _get("GOOGLE_VIDEO_MODEL", "gemini-omni-1.1-flash")
+    )
+    google_video_resolution: str = field(
+        default_factory=lambda: _get("GOOGLE_VIDEO_RESOLUTION", "720p")
+    )
+    # How loud a clip's own generated sound is in the mix (0 = muted).  Models
+    # that always generate audio may add speech or music that fights the
+    # narrator, so it is off unless the operator turns it up.
+    clip_audio_volume: float = field(
+        default_factory=lambda: _get_float("CLIP_AUDIO_VOLUME", 0.0)
+    )
+
+    # Look
+    # The default visual direction, used when the visitor gives no style
+    # guidance of their own.  Blank disables it.
+    house_style: str = field(
+        default_factory=lambda: _get(
+            "HOUSE_STYLE",
+            "photoreal live-action cinema, low-key motivated lighting with deep "
+            "shadows, shallow depth of field, anamorphic lens, restrained moody "
+            "color palette, subtle film grain",
+        )
+    )
 
     # Adaptation
     # How the film ends:
@@ -160,6 +193,11 @@ class Settings:
     keep_run_records: bool = field(
         default_factory=lambda: _get("KEEP_RUN_RECORDS", "true").lower() in ("1", "true", "yes")
     )
+
+    # Total running time to plan for.  0 = shot_count x shot_length_seconds.
+    # Set per job when the visitor picks a movie length, so that length is
+    # honored exactly even when the shot count is clamped.
+    film_seconds: int = 0
 
     # Movie shape
     target_duration_seconds: int = field(
@@ -214,7 +252,19 @@ class Settings:
             missing.append("AGGREGATOR_API_KEY")
         if self.tts_provider == "elevenlabs" and not self.elevenlabs_api_key:
             missing.append("ELEVENLABS_API_KEY")
+        if self.video_provider == "google" and not self.google_api_key:
+            missing.append("GOOGLE_API_KEY")
         return missing
+
+    @property
+    def planned_seconds(self) -> int:
+        """The running time the plan must add up to."""
+        return int(self.film_seconds or self.shot_count * self.shot_length_seconds)
+
+    @property
+    def style_direction(self) -> str:
+        """The visitor's style guidance, or the house style when they gave none."""
+        return (self.style_guidance or "").strip() or (self.house_style or "").strip()
 
 
 settings = Settings()

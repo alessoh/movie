@@ -63,8 +63,9 @@ def build_anchors(
     # --- Style frame -------------------------------------------------------
     say("Designing the overall look")
     style_path = make(
-        f"Establishing style frame. {style_prompt}. Cinematic, no people in "
-        f"close-up, no text, no watermark.",
+        f"A single frame from a live-action feature film that defines its "
+        f"look. {style_prompt}. Shot on real sets, no people, no text, no "
+        f"watermark.",
         anchors_dir / "style.png",
         "Style frame",
     )

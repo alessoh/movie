@@ -251,8 +251,27 @@ def build_clip_prompt(shot_list: dict, shot: dict, describe_looks: bool = True) 
     if style:
         parts.append(f"Overall style: {style}.")
 
-    parts.append("Cinematic, consistent look, no text, no watermark, no subtitles.")
+    parts.append(staging_line(shot))
     return " ".join(parts)
+
+
+def staging_line(shot: dict) -> str:
+    """Closing instructions that keep a clip looking like a film, not a
+    presentation: no audience address, no crowd of extras, no idle talking."""
+    people = bool(shot.get("character_ids"))
+    bits = ["Photoreal live-action film footage with natural, unposed movement."]
+    if people:
+        bits.append(
+            "Only the named characters are in frame: no crowd and no rows of "
+            "background extras."
+        )
+        bits.append("No one looks at or speaks to the camera.")
+        if not shot.get("dialogue"):
+            bits.append("Nobody is talking; mouths stay closed.")
+    else:
+        bits.append("No people in frame.")
+    bits.append("No text, no watermark, no subtitles.")
+    return " ".join(bits)
 
 
 def _camera_line(shot: dict) -> str:

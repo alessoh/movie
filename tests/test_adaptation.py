@@ -129,7 +129,7 @@ def test_ending_mode_matrix():
 
 # --- screen-time budget -----------------------------------------------------
 def test_durations_fit_the_running_time_within_model_bounds():
-    for count, per in ((15, 8), (6, 5), (20, 10), (10, 4)):
+    for count, per in ((15, 8), (6, 5), (20, 10), (10, 6)):
         cfg = replace(settings, shot_count=count, shot_length_seconds=per)
         items = [{"s": 1 + (i % 5) * 3} for i in range(count)]
         step04_condense.fit_durations(items, count * per, cfg, key="s")

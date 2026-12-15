@@ -57,6 +57,9 @@ async def lifespan(app: FastAPI):
             "[novel-to-movie] keys in use: "
             f"LLM ({settings.llm_provider}) {key_hint(_llm_key())}, "
             f"fal {key_hint(settings.aggregator_api_key)}, "
+            + (f"Google video {key_hint(settings.google_api_key)}, "
+               if settings.video_provider == "google" else "")
+            + 
             f"ElevenLabs {key_hint(settings.elevenlabs_api_key)}"
         )
         for note in KEY_NOTICES:

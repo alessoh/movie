@@ -121,10 +121,41 @@ This asserts a valid, non-empty MP4 with a real duration is produced.
 RUN_MODE=mock python main.py
 ```
 
+The server prints `http://0.0.0.0:8000`; on Windows that address does not open
+in a browser, so use `localhost`.
+
 Open <http://localhost:8000>, upload `tests/sample_novel.txt`, press
 **Make my movie**, and watch live progress through to an inline player and a
 download button. (Drop the `RUN_MODE=mock` prefix once your real keys are set in
 `.env` — `RUN_MODE` defaults to `real` there.)
+
+Reload the browser tab every time you restart `python main.py`. Sessions live in
+memory, so a tab left open from before a restart refers to a session that no
+longer exists (the page now says so instead of waiting at 0%).
+
+### 4. Check your keys before the first real run
+
+```bash
+python check_keys.py
+```
+
+It sends one tiny request with the Anthropic key in `.env` (and with any
+different key found in the operating system), prints `WORKS` or Anthropic's own
+reason, and shows only the last four characters of each key. With
+`VIDEO_PROVIDER=google` it also confirms, free of charge, that the Google key
+works and that `GOOGLE_VIDEO_MODEL` is offered to it.
+
+Three key problems this catches, all met in practice:
+
+- **A stale key in the operating system.** Other tools often leave an
+  `ANTHROPIC_API_KEY` in Windows or the shell. API keys in `.env` now take
+  precedence over those, and startup prints which key is in use.
+- **A key from the wrong organization.** Credit belongs to the organization a
+  key was created in; "credit balance is too low" with money on the account
+  means the key is from somewhere else.
+- **An organization-scoped key.** In the Claude Console's Create API key form,
+  choose **Scope: Default workspace**. A key scoped to "Organization" is refused
+  with "not scoped to a workspace".
 
 ---
 
@@ -156,6 +187,21 @@ step changes.
 
 Only switch to real mode after the mock test passes.
 
+### Choosing the video service
+
+| `VIDEO_PROVIDER` | Model setting | Key | Status |
+|------------------|---------------|-----|--------|
+| `aggregator` (default) | `VIDEO_MODEL` (fal Kling O3 reference-to-video) | `AGGREGATOR_API_KEY` | Run live on 13 December 2026 |
+| `google` | `GOOGLE_VIDEO_MODEL` (`gemini-omni-1.1-flash`) | `GOOGLE_API_KEY` (falls back to `GEMINI_API_KEY`) | Written from Google's documentation; **not yet run live** |
+
+Both receive the same locked reference images. The Google adapter targets the
+Gemini API's Interactions endpoint and Gemini Omni Flash, because Google shut
+down the Veo 3.1 preview models on 22 October 2026. Google's documentation gives
+that model no duration setting and no switch for generated sound, so clips
+longer than planned are trimmed during assembly, and a clip's own sound is
+muted unless you raise `CLIP_AUDIO_VOLUME`. Reference images are still drawn by
+`IMAGE_MODEL` on fal, so `AGGREGATOR_API_KEY` is needed either way.
+
 ### Character consistency: how shots are conditioned
 
 | `VIDEO_MODEL` kind | What each shot receives | Fallback mechanism |
@@ -172,6 +218,27 @@ second without audio, so a 120-second film is about $10 of video. Nano Banana
 Pro is $0.15 per image, and a film needs at most 15 reference images (1 style
 frame, 2 per character for up to 4 characters, up to 6 location plates), about
 $2.25. Unused characters and locations are never drawn.
+
+### The look, the staging and the running time
+
+The first live film was consistent but looked like a bright corporate render,
+filled the bridge with rows of identical extras, and had characters speaking to
+the camera. Three things now prevent that:
+
+- **House style.** When the visitor gives no style guidance, `HOUSE_STYLE`
+  supplies a cinematic default (low-key lighting, shallow focus, restrained
+  palette, film grain). The visitor's own guidance replaces it; a blank
+  `HOUSE_STYLE` disables it.
+- **Staging rules.** The shot list must keep at least half its shots medium or
+  closer, frame only the named characters, keep people out of exterior shots,
+  and never have anyone address the camera. The planner then enforces the
+  framing itself: a character shot is never wide, only a scene's first shot may
+  be an establishing wide, and surplus wides are pulled in to medium. Every clip
+  prompt ends with the same rules, including closed mouths unless the shot
+  carries a line of dialogue.
+- **Exact length.** The movie length the visitor picks is the total the shots
+  are fitted to (30 seconds is six shots averaging five seconds). Clips that
+  come back longer than planned are trimmed.
 
 ### Unfinished drafts and the ending
 
@@ -192,7 +259,13 @@ All configuration lives in `.env` (copy from `.env.example`). Keys are read
 | `ANTHROPIC_API_KEY` | Claude key for the LLM passes |
 | `AGGREGATOR_API_KEY` | Key for the image/video/music aggregator (fal.ai or Replicate) |
 | `ELEVENLABS_API_KEY` | ElevenLabs key for narration |
-| `LLM_PROVIDER` / `IMAGE_PROVIDER` / `VIDEO_PROVIDER` / `TTS_PROVIDER` / `MUSIC_PROVIDER` | Adapter selection |
+| `GOOGLE_API_KEY` | Google key, only for `VIDEO_PROVIDER=google` |
+| `VIDEO_PROVIDER` | `aggregator` (default) or `google` |
+| `GOOGLE_VIDEO_MODEL` / `GOOGLE_VIDEO_RESOLUTION` | Google video model id and `360p`/`720p`/`1080p`/`4k` |
+| `HOUSE_STYLE` | Default visual direction when the visitor gives none |
+| `CLIP_AUDIO_VOLUME` | 0 to 1; how loud a clip's own generated sound is (default 0, muted) |
+| `KEEP_RUN_RECORDS` | Keep each run's log and planning files in `run_history/` (default true) |
+| `LLM_PROVIDER` | `anthropic` (default), `gemini` or `openai` |
 | `AGGREGATOR` | `fal` (default) or `replicate` |
 | `LLM_MODEL` / `IMAGE_MODEL` / `IMAGE_EDIT_MODEL` / `VIDEO_MODEL` / `MUSIC_MODEL` / `TTS_VOICE_ID` | Model identifiers (configurable, not hardcoded) |
 | `VIDEO_REFERENCE_MODE` / `VIDEO_MAX_REFERENCES` / `VIDEO_CHAIN_FRAMES` | How clips are conditioned on the reference library |
@@ -243,9 +316,18 @@ the TTL sweep).
 
 ---
 
-## Graceful degradation
+## Graceful degradation, and when the job stops instead
 
-The job always reaches a finished movie or a clear terminal error:
+The job always reaches a finished movie or a clear terminal error. It stops at
+once, with the service's own explanation on the page, when continuing could
+only waste money:
+
+- **An account refusal** from fal or Google (no balance, locked account,
+  rejected key, billing not enabled) ends the job on that call.
+- **The first three shots all failing**, or **more than half the shots
+  failing**, ends the job. A film of held stills is never presented as finished.
+
+Short of that, single failures degrade gracefully:
 
 - Every provider call retries a bounded number of times with short backoff.
 - A **shot** that still fails → `hold_still` substitutes a held still from its
@@ -258,7 +340,10 @@ The job always reaches a finished movie or a clear terminal error:
   stops with a terminal error **before any paid video work**, so money is never
   spent on a broken plan.
 
-Every degradation is recorded in the session message log.
+Every degradation is recorded in the session message log. The log, the story
+bible, the beat sheet and the shot list of each run are also copied to
+`run_history/<date-time>/`, where they outlive the session's one-hour cleanup.
+No manuscript text or media is kept there.
 
 ---
 
@@ -289,7 +374,9 @@ novel-to-movie/
     providers/            base interfaces + anthropic / aggregator / elevenlabs / mock
   web/                    index.html, style.css, app.js (single light-mode page)
   storage/sessions/       per-session working folders (gitignored)
-  tests/                  sample_novel.txt, end-to-end mock test, adaptation + reference unit tests
+  tests/                  sample_novel.txt, end-to-end mock test, adaptation, reference and film-quality unit tests
+  check_keys.py           One-command live test of the API keys
+  run_history/            Logs and planning files of past runs (not in git)
 ```
 
 ---
@@ -305,11 +392,13 @@ confirm against current docs:
 - `providers/_aggregator_client.py` — base URLs, auth header, and whether your
   models accept base64 `data:` URIs for image inputs (`image_reference`). fal's
   pages for the default models document those fields only as URLs.
-- `providers/images_aggregator.py`, `video_aggregator.py` — request bodies were
-  written against fal's published schemas for Nano Banana Pro and Kling O3
-  reference-to-video (December 2026) and are covered by unit tests, but they
-  have **not been run against the live API from this repository**. Do one
-  short real run (set **Movie length** to 30 s) before a full film.
+- `providers/images_aggregator.py`, `video_aggregator.py` — Nano Banana Pro and
+  Kling O3 reference-to-video on fal. These ran live on 13 December 2026 and
+  produced reference images and clips, with images sent as base64 `data:` URIs.
+- `providers/video_google.py` — written from Google's Gemini Omni documentation
+  (November 2026) and covered by unit tests against a simulated API, but **not
+  yet run against the live service**. Run `python check_keys.py`, then one
+  30-second film, before a long one.
 - `providers/music_aggregator.py` — the model's input schema.
 - `providers/tts_elevenlabs.py` — **replace `TTS_VOICE_ID`** with a real voice id
   and confirm the TTS `model_id`.

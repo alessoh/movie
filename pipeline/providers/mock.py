@@ -8,6 +8,7 @@ exercised end to end in seconds for free, with no API keys and no cost.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -41,9 +42,12 @@ class MockLLMProvider(LLMProvider):
             return json.dumps(self._notes())
         if "story bible" in sys_l:
             return json.dumps(self._bible())
+        # Like a real model, honor the number of beats the pipeline asks for.
         if "shot list" in sys_l:
-            return json.dumps(self._shot_list())
-        return json.dumps(self._beats())
+            return json.dumps(self._shot_list(getattr(self, "_count", 15)))
+        asked = re.search(r"exactly (\d+) beats", prompt)
+        self._count = int(asked.group(1)) if asked else 15
+        return json.dumps(self._beats(self._count))
 
     @staticmethod
     def _notes() -> dict:
@@ -104,16 +108,17 @@ class MockLLMProvider(LLMProvider):
         }
 
     @staticmethod
-    def _beats() -> dict:
+    def _beats(n: int = 15) -> dict:
+        split = (n * 8 + 14) // 15  # 8 of 15, scaled
         beats = [
             {
                 "index": i + 1,
                 "moment": f"Mock story beat number {i + 1}.",
-                "seconds": 12 if i in (0, 14) else 8,
-                "location_id": "loc1" if i < 8 else "loc2",
+                "seconds": 12 if i in (0, n - 1) else 8,
+                "location_id": "loc1" if i < split else "loc2",
                 "character_ids": ["c1"] if i % 3 else ["c1", "c2"],
             }
-            for i in range(15)
+            for i in range(n)
         ]
         return {
             "title": "The Mock Chronicle",
@@ -122,16 +127,17 @@ class MockLLMProvider(LLMProvider):
         }
 
     @staticmethod
-    def _shot_list() -> dict:
+    def _shot_list(n: int = 15) -> dict:
         shots = []
-        for i in range(15):
+        split = (n * 8 + 14) // 15
+        for i in range(n):
             shots.append(
                 {
                     "index": i + 1,
-                    "location_id": "loc1" if i < 8 else "loc2",
-                    "character_ids": [] if i in (0, 8) else (["c1"] if i % 3 else ["c1", "c2"]),
-                    "shot_type": "establishing" if i in (0, 8) else "character",
-                    "shot_size": "wide" if i in (0, 8) else "close_up",
+                    "location_id": "loc1" if i < split else "loc2",
+                    "character_ids": [] if i in (0, split) else (["c1"] if i % 3 else ["c1", "c2"]),
+                    "shot_type": "establishing" if i in (0, split) else "character",
+                    "shot_size": "wide" if i in (0, split) else "close_up",
                     "angle": "eye_level",
                     "camera_move": "push_in" if i % 2 else "static",
                     "visual_prompt": f"Mock visual for shot {i + 1}, a wide cinematic frame.",

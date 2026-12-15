@@ -22,6 +22,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import List, Optional
 
+from config import settings
 from pipeline import ffmpeg_utils as ff
 from pipeline.ffmpeg_utils import X264_PRESET
 
@@ -91,11 +92,18 @@ def _build_segment(clip: Path, narration: Optional[Path], shot: dict, out: Path)
 
     Returns the segment duration in seconds.
     """
+    planned = float(shot.get("duration_seconds") or 0)
     dur = ff.probe_duration(clip)
     if dur <= 0.1:
-        dur = float(shot.get("duration_seconds", 8))
+        dur = planned or 8.0
+    elif planned and dur > planned + 0.25:
+        # Some video models choose their own clip length.  Trim to the plan so
+        # the film keeps the running time the visitor asked for.
+        dur = planned
 
-    clip_has_audio = ff.has_audio(clip)
+    # A clip's own generated sound is mixed in only when the operator asks.
+    clip_volume = float(settings.clip_audio_volume or 0)
+    clip_has_audio = clip_volume > 0 and ff.has_audio(clip)
 
     inputs: List[str] = ["-i", str(clip)]
     next_idx = 1
@@ -117,7 +125,8 @@ def _build_segment(clip: Path, narration: Optional[Path], shot: dict, out: Path)
     amix_labels = [f"[{silence_idx}:a]"]
     pre_filters = []
     if clip_has_audio:
-        amix_labels.insert(0, "[0:a]")
+        pre_filters.append(f"[0:a]volume={clip_volume}[clipa]")
+        amix_labels.insert(0, "[clipa]")
     if narr_idx is not None:
         pre_filters.append(f"[{narr_idx}:a]volume={NARRATION_GAIN},apad[narr]")
         amix_labels.append("[narr]")

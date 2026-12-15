@@ -44,10 +44,10 @@ def build_shot_list(llm: LLMProvider, beats: dict, bible: dict, cfg=None) -> dic
 
 
 def _prompt(beats: dict, bible: dict, cfg) -> str:
-    guidance = (cfg.style_guidance or "").strip()
+    guidance = cfg.style_direction
     guidance_line = (
-        f"- Apply this overall visual style to the style_prompt and EVERY shot's "
-        f"visual_prompt: {guidance}\n" if guidance else ""
+        f"- Visual direction for the style_prompt and EVERY shot: {guidance}\n"
+        if guidance else ""
     )
     cast = [
         {k: c.get(k) for k in ("id", "name", "appearance", "wardrobe", "defining_props")}
@@ -73,7 +73,7 @@ Lines the characters actually say in the draft:
 
 Return ONLY this JSON shape:
 {{
-  "style_prompt": "global look, mood, palette, era applied to EVERY shot",
+  "style_prompt": "the film's look, written as a cinematographer's brief: lighting, lens, palette, texture, era",
   "shots": [
     {{
       "index": 1,
@@ -100,7 +100,21 @@ Rules:
   "character" = a close or medium shot centered on a person; "action" =
   characters doing something within the scene.
 - Vary the camera: do not give neighbouring shots the same shot_size and
-  camera_move. Open a new location wide, then move closer.
+  camera_move. Open a new location with ONE wide shot, then move closer.
+- This is an intimate film about people. At least half the shots must be
+  medium or closer, on a face or on hands doing something.
+- Frame only the characters listed in the shot's character_ids. No crowds and
+  no rows of background extras. If a place would have other people, write at
+  most two, out of focus, busy with their own work.
+- Nobody looks at or speaks to the camera. Characters look at each other, at
+  their work, or away in thought.
+- A shot set outside in open space or at any exterior shows the place or the
+  vessel only: give it empty character_ids.
+- Each visual_prompt gives one clear physical action, the emotion on the
+  face, and the light in the scene (where it comes from, how hard it is).
+- style_prompt describes a live-action feature film shot on real sets. Never
+  describe a clean, bright, evenly lit, sterile, glossy, CGI or 3D-rendered
+  look unless the visual direction asks for one.
 - narration is exactly one spoken sentence, short enough to say in the beat's
   seconds at about 2.5 words per second.
 - dialogue is optional: include it on at most 4 "character" shots where that
@@ -183,7 +197,7 @@ def _normalize(data: dict, beats: dict, bible: dict, cfg=None) -> dict:
     shot_len = cfg.shot_length_seconds
 
     style = str(data.get("style_prompt", "")).strip()
-    guidance = (cfg.style_guidance or "").strip()
+    guidance = cfg.style_direction
     if guidance:
         # Reinforce the user's style guidance so reference images and clips
         # both pick it up, even if the model under-applied it.
@@ -231,7 +245,7 @@ def _normalize(data: dict, beats: dict, bible: dict, cfg=None) -> dict:
         # Screen time comes from the beat sheet's budget when there is one.
         sh["duration_seconds"] = beat.get("seconds") or sh.get("duration_seconds") or shot_len
 
-    fit_durations(shots, cfg.shot_count * shot_len, cfg, key="duration_seconds")
+    fit_durations(shots, cfg.planned_seconds, cfg, key="duration_seconds")
 
     # A scene is a run of consecutive shots in one location.  Shots inside a
     # scene cut hard and may chain frames; scenes are joined with a dissolve.
@@ -243,6 +257,8 @@ def _normalize(data: dict, beats: dict, bible: dict, cfg=None) -> dict:
             prev_loc = sh["location_id"]
         sh["scene"] = scene
 
+    _tighten_framing(shots)
+
     return {
         "title": beats.get("title") or bible.get("title") or "Untitled",
         "logline": beats.get("logline", ""),
@@ -252,6 +268,42 @@ def _normalize(data: dict, beats: dict, bible: dict, cfg=None) -> dict:
         "locations": locations,
         "shots": shots,
     }
+
+
+_WIDE = ("extreme_wide", "wide")
+
+
+def _tighten_framing(shots: list) -> None:
+    """Keep the film close to its people, whatever the model returned.
+
+    A shot centered on a character is never wide.  Only the first shot of a
+    scene may be an establishing wide.  If wides still make up more than half
+    the film, later action shots are pulled in to medium until they do not.
+    """
+    first_of_scene = set()
+    seen = set()
+    for sh in shots:
+        if sh["scene"] not in seen:
+            seen.add(sh["scene"])
+            first_of_scene.add(sh["index"])
+
+    for sh in shots:
+        if sh["shot_type"] == "character" and sh["shot_size"] in _WIDE:
+            sh["shot_size"] = "medium"
+        if sh["shot_type"] == "establishing" and sh["index"] not in first_of_scene:
+            # A second "establishing" shot inside a scene is just a loose shot.
+            sh["shot_type"] = "action" if sh["character_ids"] else "establishing"
+            if sh["character_ids"]:
+                sh["shot_size"] = "medium"
+
+    def wides() -> list:
+        return [sh for sh in shots if sh["shot_size"] in _WIDE]
+
+    for sh in reversed(shots):
+        if len(wides()) * 2 <= len(shots):
+            break
+        if sh["shot_size"] in _WIDE and sh["index"] not in first_of_scene and sh["character_ids"]:
+            sh["shot_size"] = "medium"
 
 
 def _choice(value, allowed, default):
