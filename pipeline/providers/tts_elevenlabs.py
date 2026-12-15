@@ -15,7 +15,7 @@ import httpx
 
 from config import settings
 
-from .base import TTSProvider
+from .base import ProviderAccountError, TTSProvider
 
 _BASE = "https://api.elevenlabs.io/v1/text-to-speech"
 _VOICES_URL = "https://api.elevenlabs.io/v2/voices"
@@ -42,7 +42,13 @@ class ElevenLabsTTSProvider(TTSProvider):
         }
         with httpx.Client(timeout=120) as client:
             resp = client.post(url, headers=headers, json=body)
-            resp.raise_for_status()
+            if resp.status_code >= 400:
+                message = f"ElevenLabs refused to record speech ({_explain(resp)})"
+                if resp.status_code in (401, 402, 403):
+                    # Missing Text to Speech permission, bad key, or no
+                    # credits left: every later line would fail the same way.
+                    raise ProviderAccountError(message)
+                raise RuntimeError(message)
             data = resp.content
         if not data:
             raise RuntimeError("ElevenLabs returned empty audio")
@@ -62,7 +68,9 @@ class ElevenLabsTTSProvider(TTSProvider):
         with httpx.Client(timeout=60) as client:
             for _ in range(5):
                 resp = client.get(_VOICES_URL, headers=headers, params=params)
-                resp.raise_for_status()
+                if resp.status_code >= 400:
+                    # Not fatal: casting falls back to the default voice.
+                    raise RuntimeError(f"ElevenLabs would not list voices ({_explain(resp)})")
                 data = resp.json()
                 for v in data.get("voices", []):
                     labels = v.get("labels") or {}
@@ -81,3 +89,17 @@ class ElevenLabsTTSProvider(TTSProvider):
                     break
                 params = {"page_size": 100, "next_page_token": data["next_page_token"]}
         return voices
+
+
+def _explain(resp: httpx.Response) -> str:
+    """ElevenLabs' own reason for an error, e.g. a missing key permission."""
+    reason = ""
+    try:
+        detail = resp.json().get("detail")
+        if isinstance(detail, dict):
+            reason = " ".join(str(detail.get(k, "")) for k in ("status", "message")).strip()
+        elif detail:
+            reason = str(detail)
+    except Exception:  # noqa: BLE001 - body was not JSON
+        reason = (resp.text or "")[:200]
+    return f"HTTP {resp.status_code}: {reason[:300]}".rstrip(": ")

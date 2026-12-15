@@ -275,3 +275,160 @@ def test_screenplay_film_end_to_end(monkeypatch, tmp_path):
 def test_source_mode_can_be_forced():
     assert orchestrator._job_settings({"source_mode": "novel"}).source_mode == "novel"
     assert orchestrator._job_settings({"source_mode": "bogus"}).source_mode == settings.source_mode
+
+
+# --- a film must never be delivered without its voices (15 Dec 2026) ---------
+def _eleven(monkeypatch, handler):
+    import httpx
+
+    from pipeline.providers import tts_elevenlabs
+
+    real = httpx.Client
+
+    def factory(*a, **k):
+        k["transport"] = httpx.MockTransport(handler)
+        return real(*a, **k)
+
+    monkeypatch.setattr(tts_elevenlabs.httpx, "Client", factory)
+    return tts_elevenlabs.ElevenLabsTTSProvider(replace(settings, elevenlabs_api_key="k", tts_voice_id="default"))
+
+
+def test_elevenlabs_missing_permission_is_explained_and_fatal(monkeypatch, tmp_path):
+    import httpx
+
+    from pipeline.providers.base import ProviderAccountError
+
+    def handler(request):
+        return httpx.Response(401, json={"detail": {
+            "status": "missing_permissions",
+            "message": "The API key you used is missing the permission text_to_speech to execute this operation."}})
+
+    tts = _eleven(monkeypatch, handler)
+    try:
+        tts.synthesize("Hello.", tmp_path / "a.mp3")
+    except ProviderAccountError as exc:
+        assert "missing the permission text_to_speech" in str(exc) and "401" in str(exc)
+    else:
+        raise AssertionError("a refused recording must stop the job")
+    # Listing voices is refused too, but that alone is not fatal.
+    try:
+        tts.list_voices()
+    except ProviderAccountError:
+        raise AssertionError("a refused voice list must not stop the job")
+    except RuntimeError as exc:
+        assert "would not list voices" in str(exc)
+
+
+def test_job_stops_before_any_spend_when_speech_is_refused(monkeypatch, tmp_path):
+    from pipeline.providers import get_providers
+    from pipeline.providers.base import ProviderAccountError
+    from pipeline.providers.mock import MockImageProvider, MockVideoProvider
+
+    spent = []
+
+    class Img(MockImageProvider):
+        def generate_image(self, *a, **k):
+            spent.append("image")
+            return super().generate_image(*a, **k)
+
+    class Vid(MockVideoProvider):
+        def generate_clip(self, *a, **k):
+            spent.append("video")
+            return super().generate_clip(*a, **k)
+
+    class DeadTTS(MockTTSProvider):
+        def synthesize(self, text, out_path, voice_id=None):
+            raise ProviderAccountError("ElevenLabs refused to record speech (HTTP 401: missing_permissions)")
+
+    class CountingLLM(MockLLMProvider):
+        def complete(self, *a, **k):
+            spent.append("llm")
+            return super().complete(*a, **k)
+
+    bundle = get_providers(settings)
+    bundle.image, bundle.video, bundle.tts, bundle.llm = Img(), Vid(), DeadTTS(), CountingLLM()
+    monkeypatch.setattr(orchestrator, "get_providers", lambda cfg=None: bundle)
+    monkeypatch.setattr(orchestrator, "RUN_HISTORY_DIR", tmp_path / "hist")
+    s, work = _run(ROOT / "tests" / "sample_screenplay.txt", None)
+    try:
+        assert s.status == "error" and not s.movie_path
+        assert "could not record a test line" in s.error and "missing_permissions" in s.error
+        assert spent == []  # no LLM call, no image, no video
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_a_failing_cast_voice_falls_back_to_the_default_voice(tmp_path):
+    from pipeline.providers.base import ProviderAccountError
+
+    class Picky(MockTTSProvider):
+        used = []
+
+        def synthesize(self, text, out_path, voice_id=None):
+            Picky.used.append(voice_id)
+            if voice_id == "library-voice":
+                raise ProviderAccountError("HTTP 402: this voice needs a paid plan")
+            return super().synthesize(text, out_path, voice_id)
+
+    shots = _planned()
+    logs = []
+    cast = {"MARA": "library-voice", "TOBIAS": CFG.tts_voice_id, "FINCH": CFG.tts_voice_id}
+    tracks = s8.record_dialogue(Picky(), shots, cast, tmp_path,
+                                progress=lambda c, t, m: logs.append(m), cfg=CFG)
+    assert sorted(tracks) == [2, 3, 4, 5]  # every dialogue shot still has its track
+    assert "library-voice" in Picky.used and CFG.tts_voice_id in Picky.used
+    assert any("using the default voice" in m for m in logs)
+
+
+def test_recording_stops_when_too_many_lines_fail(tmp_path):
+    class Flaky(MockTTSProvider):
+        calls = 0
+
+        def synthesize(self, text, out_path, voice_id=None):
+            Flaky.calls += 1
+            raise RuntimeError("HTTP 500 upstream error")
+
+    cfg = replace(CFG, max_retries_per_shot=0)
+    try:
+        s8.record_dialogue(Flaky(), _planned(), {}, tmp_path, cfg=cfg)
+    except s8.DialogueFailedError as exc:
+        assert "before any video was filmed" in str(exc) and "HTTP 500" in str(exc)
+    else:
+        raise AssertionError("a film with no recorded lines must not continue")
+    assert Flaky.calls == 2  # 6 lines planned: the second failure exceeds 20%
+
+
+def test_voices_are_recorded_before_images_and_are_audible_in_the_film(monkeypatch, tmp_path):
+    import array
+    import math
+    import subprocess
+    import wave
+
+    monkeypatch.setattr(orchestrator, "RUN_HISTORY_DIR", tmp_path / "hist")
+    s, work = _run(ROOT / "tests" / "sample_screenplay.txt", None)
+    try:
+        assert s.status == "ready", s.error
+        log = (work / "log.txt").read_text()
+        assert log.index("Voices recorded") < log.index("Designing the overall look")
+        shots = json.loads((work / "shot_list.json").read_text())["shots"]
+        wav = tmp_path / "a.wav"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", s.movie_path, "-vn", "-ac", "1",
+                        "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], check=True)
+        w = wave.open(str(wav))
+        a = array.array("h", w.readframes(w.getnframes()))
+
+        def level(seg) -> float:
+            rms = math.sqrt(sum(x * x for x in seg) / max(1, len(seg))) / 32768
+            return 20 * math.log10(rms + 1e-9)
+        t, prev, levels = 0.0, None, {True: [], False: []}
+        for sh in shots:
+            if prev is not None and sh["scene"] != prev:
+                t -= 0.5
+            d = sh["duration_seconds"]
+            seg = a[int((t + 0.6) * 16000): int((t + d - 0.6) * 16000)]
+            levels[bool(sh["dialogue_lines"])].append(level(seg))
+            t, prev = t + d, sh["scene"]
+        # Speech is present in every dialogue shot and absent from silent ones.
+        assert min(levels[True]) > -60 and max(levels[False]) < -80, levels
+    finally:
+        shutil.rmtree(work, ignore_errors=True)

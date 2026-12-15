@@ -56,7 +56,7 @@ def run_job(token: str) -> None:
             f"{exc} The run was stopped at once, so nothing further was "
             f"generated or charged. Fix the account and run again.",
         )
-    except ClipsFailedError as exc:
+    except (ClipsFailedError, step08s_dialogue.DialogueFailedError) as exc:
         store.fail(token, str(exc))
     except Exception as exc:  # noqa: BLE001 - last-resort safety net
         store.fail(token, f"Unexpected failure: {exc}")
@@ -158,6 +158,21 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
     providers = get_providers(cfg)
     _log_chosen_settings(token, cfg)
 
+    # --- Voice check: before anything is paid for --------------------------
+    # One two-word recording proves the speech service, its key and the
+    # default voice all work.  A film whose voices fail is worthless, and
+    # finding that out after filming wastes the whole budget.
+    try:
+        check = work_dir / "voice_check.mp3"
+        providers.tts.synthesize("Voice check.", check)
+        if not check.exists() or check.stat().st_size == 0:
+            raise RuntimeError("the speech service returned no audio")
+    except Exception as exc:
+        raise _TerminalError(
+            f"The speech service could not record a test line, so nothing was "
+            f"generated or charged. {exc}"
+        )
+
     # --- Step 3: text extraction -----------------------------------------
     store.set_phase(token, "reading", "Reading your file", progress=5)
     try:
@@ -182,19 +197,11 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
     else:
         shot_list = _plan_novel(token, story_text, work_dir, providers, cfg)
 
-    # --- Step 6: reference library ---------------------------------------
-    store.set_phase(token, "designing", "Designing your characters", progress=30)
-    anchors = step06_anchors.build_anchors(
-        providers.image, shot_list, work_dir,
-        progress=lambda m: store.add_message(token, m),
-        cfg=cfg,
-    )
-
-    # --- Step 8s: character voices (screenplay films, BEFORE filming) -----
+    # --- Step 8s: character voices (screenplay films, before any image or video) -----
     # Each exchange is recorded first because its length sets its shot's length.
     dialogue_tracks: dict = {}
     if is_screenplay:
-        store.set_phase(token, "narrating", "Casting and recording the voices", progress=34)
+        store.set_phase(token, "narrating", "Casting and recording the voices", progress=26)
         cast = step08s_dialogue.cast_voices(
             providers.tts, providers.llm, shot_list, cfg,
             log=lambda m: store.add_message(token, m),
@@ -203,12 +210,20 @@ def _run(token: str, upload_path: str, work_dir: Path, cfg) -> None:
         dialogue_tracks = step08s_dialogue.record_dialogue(
             providers.tts, shot_list, cast, work_dir,
             progress=lambda cur, total, msg: store.add_message(
-                token, msg, progress=34 + int((cur / max(1, total)) * 6)),
+                token, msg, progress=26 + int((cur / max(1, total)) * 4)),
             cfg=cfg,
         )
         _save_json(work_dir / "shot_list.json", shot_list)  # durations now final
         planned = sum(sh["duration_seconds"] for sh in shot_list["shots"])
         store.add_message(token, f"Voices recorded; the film will run about {planned} seconds.")
+
+    # --- Step 6: reference library ---------------------------------------
+    store.set_phase(token, "designing", "Designing your characters", progress=30)
+    anchors = step06_anchors.build_anchors(
+        providers.image, shot_list, work_dir,
+        progress=lambda m: store.add_message(token, m),
+        cfg=cfg,
+    )
 
     # --- Step 7: clips (the real-video core) -----------------------------
     store.set_phase(token, "filming", "Filming the shots", progress=40)

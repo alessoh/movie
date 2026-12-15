@@ -31,6 +31,12 @@ ProgressFn = Callable[[int, int, str], None]
 LEAD_IN = 0.35   # seconds of quiet before the first line of a shot
 GAP = 0.30       # between two lines in the same shot
 TAIL = 0.55      # after the last line, before the cut
+# A film may lose at most this share of its lines before the job is stopped.
+MAX_FAILED_LINES = 0.2
+
+
+class DialogueFailedError(RuntimeError):
+    """Too many lines could not be recorded to make a spoken film."""
 
 _CAST_SYSTEM = (
     "You are a casting director choosing a voice for each character from a "
@@ -160,6 +166,9 @@ def record_dialogue(
     lo, hi = int(cfg.video_min_seconds), int(cfg.video_max_seconds)
     talking = [sh for sh in shot_list["shots"] if sh.get("dialogue_lines")]
     tracks: Dict[int, Path] = {}
+    total_lines = sum(len(sh["dialogue_lines"]) for sh in talking)
+    failed: List[str] = []
+    last_reason = ""
 
     for n, shot in enumerate(talking, start=1):
         if progress:
@@ -169,10 +178,27 @@ def record_dialogue(
             path = out_dir / f"{line['id']}.mp3"
             voice = cast.get(line["cue"], cfg.tts_voice_id)
             err = _synthesize(tts, line["text"], path, voice, cfg)
+            if err is not None and voice != cfg.tts_voice_id:
+                # The cast voice is the problem (not usable on this plan, or
+                # removed): say the line in the default voice instead.
+                if progress:
+                    progress(n, len(talking),
+                             f"{line['cue'].title()}'s voice failed ({err}); using the default voice.")
+                err = _synthesize(tts, line["text"], path, cfg.tts_voice_id, cfg, account_fatal=True)
             if err is None:
                 recorded.append(path)
-            elif progress:
-                progress(n, len(talking), f"Line {line['id']} ({line['cue'].title()}) could not be recorded: {err}")
+            else:
+                failed.append(line["id"])
+                last_reason = err
+                if progress:
+                    progress(n, len(talking), f"Line {line['id']} ({line['cue'].title()}) could not be recorded: {err}")
+                # Stop as soon as the film is beyond saving, before more is spent.
+                if len(failed) > MAX_FAILED_LINES * total_lines:
+                    raise DialogueFailedError(
+                        f"{len(failed)} of the first {sum(len(s2['dialogue_lines']) for s2 in talking[:n])} "
+                        f"lines could not be recorded, so the run was stopped before any "
+                        f"video was filmed. Reason: {last_reason}"
+                    )
         if not recorded:
             continue
         track = out_dir / f"shot_{shot['index']:02d}.mp3"
@@ -183,7 +209,16 @@ def record_dialogue(
     return tracks
 
 
-def _synthesize(tts: TTSProvider, text: str, path: Path, voice: str, cfg) -> Optional[str]:
+def _synthesize(
+    tts: TTSProvider, text: str, path: Path, voice: str, cfg, account_fatal: bool = False
+) -> Optional[str]:
+    """Record one line; return ``None`` on success or a short reason.
+
+    A refusal on a CAST voice is returned as an ordinary failure so the caller
+    can retry in the default voice.  A refusal on the default voice
+    (``account_fatal``, or the cast voice being the default) means the account
+    itself cannot record speech, and stops the job.
+    """
     attempts = cfg.max_retries_per_shot + 1
     error = "unknown error"
     for attempt in range(attempts):
@@ -192,8 +227,10 @@ def _synthesize(tts: TTSProvider, text: str, path: Path, voice: str, cfg) -> Opt
             if path.exists() and path.stat().st_size > 0:
                 return None
             error = "empty audio returned"
-        except ProviderAccountError:
-            raise
+        except ProviderAccountError as exc:
+            if account_fatal or voice == cfg.tts_voice_id:
+                raise
+            return str(exc)[:300]
         except Exception as exc:  # noqa: BLE001
             error = f"{exc.__class__.__name__}: {exc}"[:200]
         if attempt < attempts - 1:

@@ -60,9 +60,48 @@ def main() -> None:
     used = settings.anthropic_api_key
     print(f"\nThe program will use the key ending {used[-4:] if used else '(none)'}.")
 
+    print()
+    for line in test_elevenlabs():
+        print(line)
+
     if settings.video_provider == "google":
         print()
         print(test_google(settings.google_api_key, settings.google_video_model))
+
+
+def test_elevenlabs() -> list:
+    """Record two words in the default voice and in each VOICE_MAP voice, and
+    try to list the account's voices.  Costs a few characters of credit."""
+    import tempfile
+    from pathlib import Path
+
+    from pipeline.providers.tts_elevenlabs import ElevenLabsTTSProvider
+    from pipeline.steps.step08s_dialogue import parse_voice_map
+
+    key = settings.elevenlabs_api_key
+    if not key:
+        return ["ElevenLabs key: none (set ELEVENLABS_API_KEY in .env)"]
+    out = [f"ElevenLabs key (ends {key[-4:]}):"]
+    tts = ElevenLabsTTSProvider(settings)
+    tmp = Path(tempfile.mkdtemp())
+
+    def speak(label: str, voice) -> None:
+        try:
+            tts.synthesize("Voice check.", tmp / "t.mp3", voice_id=voice)
+            out.append(f"  Speech in {label}: WORKS")
+        except Exception as exc:  # noqa: BLE001
+            out.append(f"  Speech in {label}: FAILS: {exc}")
+
+    speak(f"the default voice (TTS_VOICE_ID ends {settings.tts_voice_id[-4:]})", None)
+    for cue, voice in parse_voice_map(settings.voice_map).items():
+        speak(f"{cue}'s voice (ends {voice[-4:]})", voice)
+    try:
+        voices = tts.list_voices()
+        out.append(f"  Listing voices for automatic casting: WORKS ({len(voices)} voices)")
+    except Exception as exc:  # noqa: BLE001
+        out.append(f"  Listing voices for automatic casting: FAILS: {exc}")
+        out.append("    (Films still work: every character without a VOICE_MAP entry uses the default voice.)")
+    return out
 
 
 def test_google(key: str, model: str) -> str:

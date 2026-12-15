@@ -147,7 +147,10 @@ longer exists (the page now says so instead of waiting at 0%).
 python check_keys.py
 ```
 
-It sends one tiny request with the Anthropic key in `.env` (and with any
+It records two words with ElevenLabs in the default voice and in every
+`VOICE_MAP` voice, and tries to list the account's voices, so a key that lacks
+Text to Speech or Voices access is caught before a film is started.
+It also sends one tiny request with the Anthropic key in `.env` (and with any
 different key found in the operating system), prints `WORKS` or Anthropic's own
 reason, and shows only the last four characters of each key. With
 `VIDEO_PROVIDER=google` it also confirms, free of charge, that the Google key
@@ -383,6 +386,15 @@ only waste money:
   rejected key, billing not enabled) ends the job on that call.
 - **The first three shots all failing**, or **more than half the shots
   failing**, ends the job. A film of held stills is never presented as finished.
+
+- **The speech service failing its voice check.** Every job begins by recording
+  two words, before the language model or anything else is called. If
+  ElevenLabs refuses (a key without Text to Speech access, no credits, an
+  invalid default voice), the job ends there and nothing is charged.
+- **Lines that cannot be recorded** in a screenplay film. Voices are recorded
+  before any image or video is made; if more than a fifth of the lines fail,
+  the job ends with the reason. A cast voice that fails is retried in the
+  default voice first.
 
 Short of that, single failures degrade gracefully:
 
